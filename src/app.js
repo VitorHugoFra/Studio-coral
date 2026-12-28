@@ -8,7 +8,9 @@ const { importJson, readLegacyJson, formatReport, shortSummary } = require('./db
 const { buildContainer } = require('./bootstrap');
 const { createApi } = require('./http/api');
 const { createPublicRoutes } = require('./http/public');
-const { seed: seedDemo } = require('./seed');
+const { seed: seedDemo, publicDemoLogins } = require('./seed');
+const { assertConfig, isExposed } = require('./security');
+const { securityHeaders } = require('./http/protection');
 
 /**
  * Último tratador de erros do Express. Sem ele, um erro que escapa das rotas públicas (/r/:code, pedidos) ou do
@@ -33,6 +35,7 @@ function finalErrorHandler(logger) {
  * numa porta livre, com configuração, provedores e logger próprios.
  */
 async function createApp({ config = defaultConfig, overrides = {}, seed = true, logger = console } = {}) {
+  assertConfig(config, logger); // antes de abrir o banco: configuração insegura não toca em nada
   const db = await Database.open({ ...config, logger });
   let dispatch = null;
   try {
@@ -56,18 +59,26 @@ async function createApp({ config = defaultConfig, overrides = {}, seed = true, 
         if (Object.values(report.collections).some((s) => s.existing || s.ignored || s.adjusted)) formatReport(report).forEach((line) => logger.log(line));
         else report.warnings.forEach((w) => logger.log(`   ⚠ ${w}`));
       } else {
-        await seedDemo(repos);
+        // No ar, os acessos de demonstração nascem sem senha: as do README são públicas
+        await seedDemo(repos, { demoPasswords: !isExposed(config) });
         logger.log('🌱 Dados de demonstração criados.');
       }
     }
 
+    if (isExposed(config)) {
+      const open = await publicDemoLogins(repos);
+      if (open.length) logger.warn(`⚠ Acessos de demonstração com a senha pública do README: ${open.join(', ')}. Remova-os ou troque a senha na tela Acessos.`);
+    }
+
     const app = express();
     app.disable('x-powered-by');
-    app.set('trust proxy', true);
-    app.use(express.json({
-      limit: '8mb',
-      verify: (req, _res, buf) => { req.rawBody = buf; },
-    }));
+    // Só um proxy conhecido diz o IP do cliente (X-Forwarded-For): senão, bastaria forjar o cabeçalho para escapar dos limites
+    app.set('trust proxy', config.trustProxy ?? 'loopback');
+    app.use(securityHeaders(config));
+    // Rotas abertas a qualquer um aceitam corpos pequenos; o painel recebe imagens e planilhas
+    const verify = (req, _res, buf) => { req.rawBody = buf; };
+    app.use(['/api/public', '/api/auth'], express.json({ limit: '100kb', verify }));
+    app.use(express.json({ limit: '8mb', verify }));
 
     const publicDir = path.join(__dirname, '..', 'public');
     app.use('/vendor/alpine.js', (req, res) => res.sendFile(require.resolve('alpinejs/dist/cdn.min.js')));

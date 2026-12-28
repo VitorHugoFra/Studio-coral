@@ -161,7 +161,7 @@ class WhatsAppCloudProvider extends MessagingProvider {
   // ── Webhook ─────────────────────────────────────────────────
 
   verifyWebhook(query) {
-    if (query['hub.mode'] === 'subscribe' && query['hub.verify_token'] === this.options.verifyToken) {
+    if (this.options.verifyToken && query['hub.mode'] === 'subscribe' && query['hub.verify_token'] === this.options.verifyToken) {
       return query['hub.challenge'];
     }
     return null;

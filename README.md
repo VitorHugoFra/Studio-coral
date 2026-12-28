@@ -16,7 +16,7 @@ Protótipo funcional do serviço de **disparo de mensagens de marketing personal
 
 | Perfil | E-mail | Senha |
 |---|---|---|
-| Agência (definido no `.env`) | `admin@studiocoral.com.br` | `coral123` |
+| Agência | `ADMIN_EMAIL` do `.env` | `ADMIN_PASSWORD` do `.env` |
 | Gerente · Cantina Bella Nonna | `giulia@bellanonna.com.br` | `bellanonna` |
 | Equipe · Cantina Bella Nonna | `marco@bellanonna.com.br` | `marco-nonna` |
 | Gerente · Sabor de Minas | `geraldo@sabordeminas.com.br` | `sabordeminas` |
@@ -36,6 +36,7 @@ Mais telas em [`docs/prints`](docs/prints). Os dados exibidos são fictícios.
 ```bash
 npm install
 cp .env.example .env
+# preencha ADMIN_PASSWORD e SESSION_SECRET no .env (sem elas o servidor não sobe)
 npm start
 ```
 
@@ -100,6 +101,17 @@ Gerente e equipe não veem contatos, outros restaurantes, conexão nem configura
 **E-mail.** O envio passa pelo contrato `MailProvider` (`src/mail`), como a mensageria. O padrão é `MAIL_PROVIDER=none` (links na tela). Para ligar um serviço de e-mail (SMTP, SES, Resend…), crie uma classe que estenda `MailProvider`, registre a factory em `src/mail/index.js` e mude `MAIL_PROVIDER`. Com e-mail, o "Esqueci minha senha" manda o link direto para a pessoa (no máximo um a cada 5 minutos), e os convites e links gerados na tela também vão por e-mail; se o envio falhar, o pedido cai na tela de acessos e a falha vai para o log.
 
 Detalhes no [documento de desenho](docs/superpowers/specs/2026-10-16-criacao-de-contas-design.md).
+
+## Segurança
+
+O sistema se considera **no ar** com `NODE_ENV=production` ou com `PUBLIC_URL` fora do `localhost`.
+
+- **Senha e chave:** `ADMIN_PASSWORD` e `SESSION_SECRET` não têm valor padrão; sem elas o servidor não sobe. No ar, também não sobe com os valores de exemplo antigos, com senha de menos de 8 caracteres ou com chave de menos de 32. Trocar `ADMIN_PASSWORD` encerra as sessões da agência.
+- **Sessão:** com `PUBLIC_URL` em https, o cookie leva a marca `Secure` e as respostas pedem HTTPS (HSTS).
+- **Limite de tentativas de login**, em 15 minutos: 5 erros no mesmo e-mail e IP, 30 no mesmo IP, 50 no mesmo e-mail. Acertar a senha não conta. Há limites também na troca da própria senha, no "Esqueci minha senha", nos links e nas rotas públicas (pedidos, indicação e vendas de sites externos). Os valores ficam em `src/http/protection.js`; as contagens ficam na memória e zeram ao reiniciar.
+- **Proxy:** se houver um proxy em outra máquina (Cloudflare, Render, balanceador), defina `TRUST_PROXY` com quantos existem no caminho (ex.: `1`). Sem isso, todos parecem o mesmo IP e dividem o mesmo limite. Um proxy na própria máquina (nginx) já é reconhecido.
+- **Acessos de demonstração:** no ar, nascem sem senha. Se o banco ainda tiver algum com a senha publicada aqui, o servidor avisa ao subir.
+- **Pendente:** `/api/public/conversions` aceita vendas sem autenticação (o script `/t.js` roda no navegador do cliente). Quem conhece o endereço do restaurante consegue registrar vendas falsas nos relatórios.
 
 ## Aprovação de campanhas pelo restaurante
 
@@ -198,7 +210,7 @@ O canal é escolhido em `MESSAGING_PROVIDER` no `.env` ou na tela **Conexão** d
 ### Migrar para a API Oficial do WhatsApp
 
 1. Crie o app na Meta e obtenha o `WA_CLOUD_TOKEN` (token permanente) e o `WA_CLOUD_PHONE_NUMBER_ID`.
-2. Configure o webhook em `{PUBLIC_URL}/webhooks/whatsapp` com o mesmo `WA_CLOUD_VERIFY_TOKEN` (e, de preferência, `WA_CLOUD_APP_SECRET` para validar as assinaturas).
+2. Configure o webhook em `{PUBLIC_URL}/webhooks/whatsapp` com o mesmo `WA_CLOUD_VERIFY_TOKEN` e defina `WA_CLOUD_APP_SECRET`, que valida as assinaturas (no ar, o webhook recusa tudo sem ele).
 3. Cadastre e aprove os templates de marketing. Em cada campanha, preencha **Template da API Oficial** (nome, idioma e parâmetros `{{1}}`, `{{2}}`…).
 4. Defina `MESSAGING_PROVIDER=whatsapp-cloud`. Nenhuma outra parte do código precisa mudar.
 

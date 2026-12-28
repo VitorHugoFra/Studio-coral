@@ -82,11 +82,12 @@ function fakeMail({ fail = false } = {}) {
 /**
  * Sobe o app numa porta livre, com pasta de dados temporária e simulador rápido.
  * `legacyJson` grava um antigo db.json na pasta de dados; `logger` troca o logger silencioso (para conferir o que a subida registra);
+ * `config` muda chaves da configuração;
  * `mail` troca o "sem e-mail" padrão por um serviço de e-mail (ver fakeMail).
  * O banco é o PGlite em memória; com TEST_PG=1 é um PostgreSQL local (PGlite numa porta TCP) acessado pelo driver `pg`, como em produção.
  * Devolve o cliente da agência já logado e um close() que desliga e apaga tudo.
  */
-async function startApp({ seed = false, simulator = FAST_SIMULATOR, legacyJson = null, logger = QUIET, mail = null, overrides: extra = {} } = {}) {
+async function startApp({ seed = false, simulator = FAST_SIMULATOR, legacyJson = null, logger = QUIET, mail = null, overrides: extra = {}, config: changes = {} } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coral-teste-'));
   if (legacyJson) fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify(legacyJson));
   const config = {
@@ -97,13 +98,14 @@ async function startApp({ seed = false, simulator = FAST_SIMULATOR, legacyJson =
     databaseUrl: '',
     pgliteDir: 'memory://',
     admin: ADMIN,
-    sessionSecret: 'segredo-dos-testes',
+    sessionSecret: 'segredo-dos-testes-com-mais-de-32-letras',
     simulatorPace: { min: 0, max: 0.005 },
     messaging: {
       ...baseConfig.messaging,
       provider: 'simulator',
       wppconnect: { ...baseConfig.messaging.wppconnect, tokensDir: path.join(dataDir, 'wpp-tokens') },
     },
+    ...changes,
   };
   const overrides = {
     'messaging.factories': () => ({ simulator: () => new SimulatorProvider(simulator) }),

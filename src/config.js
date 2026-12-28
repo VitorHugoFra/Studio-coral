@@ -4,11 +4,21 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const env = (key, fallback) => (process.env[key] !== undefined && process.env[key] !== '' ? process.env[key] : fallback);
 const bool = (key, fallback) => String(env(key, fallback)).toLowerCase() === 'true';
 
+/** Quantos proxies (ou quais endereços) podem dizer o IP do cliente. 'true' confiaria em qualquer um, e o IP seria forjável: vale 1. */
+const trustProxy = (value) => {
+  if (value === undefined) return undefined;
+  if (/^\d+$/.test(value)) return Number(value);
+  if (/^(true|false)$/i.test(value)) return value.toLowerCase() === 'true' ? 1 : false;
+  return value;
+};
+
 const port = Number(env('PORT', 3000));
 const dataDir = path.resolve(env('DATA_DIR', path.join(__dirname, '..', 'data')));
 
 module.exports = {
   port,
+  production: process.env.NODE_ENV === 'production',
+  trustProxy: trustProxy(env('TRUST_PROXY', undefined)),
   publicUrl: env('PUBLIC_URL', `http://localhost:${port}`).replace(/\/$/, ''),
   dataDir,
 
@@ -18,12 +28,13 @@ module.exports = {
   databasePoolMax: Number(env('DATABASE_POOL_MAX', 10)),
   pgliteDir: path.join(dataDir, 'pgdata'),
 
+  // Senha e chave não têm valor padrão: sem elas o servidor não sobe (src/security.js)
   admin: {
     name: env('ADMIN_NAME', 'Equipe Studio Coral'),
     email: env('ADMIN_EMAIL', 'admin@studiocoral.com.br'),
-    password: env('ADMIN_PASSWORD', 'coral123'),
+    password: env('ADMIN_PASSWORD', ''),
   },
-  sessionSecret: env('SESSION_SECRET', 'studio-coral-dev-secret'),
+  sessionSecret: env('SESSION_SECRET', ''),
 
   // Pagamento online (etapa 5). ENCRYPTION_KEY cifra as chaves de API dos restaurantes: sem ela, deriva do
   // SESSION_SECRET. Trocar depois exige recadastrar as chaves. AGENCY_ASAAS_WALLET_ID recebe o repasse (split).
@@ -53,7 +64,7 @@ module.exports = {
       token: env('WA_CLOUD_TOKEN', ''),
       phoneNumberId: env('WA_CLOUD_PHONE_NUMBER_ID', ''),
       apiVersion: env('WA_CLOUD_API_VERSION', 'v21.0'),
-      verifyToken: env('WA_CLOUD_VERIFY_TOKEN', 'coral-webhook'),
+      verifyToken: env('WA_CLOUD_VERIFY_TOKEN', ''),
       appSecret: env('WA_CLOUD_APP_SECRET', ''),
     },
   },
