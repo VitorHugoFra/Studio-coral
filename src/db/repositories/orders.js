@@ -39,6 +39,11 @@ class OrdersRepo extends Repository {
     return this.insertMany(list, { onConflict: 'ON CONFLICT (restaurant_id, order_id) WHERE order_id IS NOT NULL DO NOTHING' });
   }
 
+  /** Vendas que um site externo informou por um link de campanha (as do site próprio têm número). */
+  async externalOfMessage(messageId) {
+    return isUuid(messageId) ? this.where('message_id = $1 AND number IS NULL', [messageId]) : [];
+  }
+
   async findByOrderId(restaurantId, orderId) {
     if (!isUuid(restaurantId) || !orderId) return null;
     return this.first('restaurant_id = $1 AND order_id = $2', [restaurantId, String(orderId)]);

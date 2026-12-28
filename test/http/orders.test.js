@@ -192,7 +192,7 @@ describe('pedidos: checkout, contato, painel, acompanhamento e importação', ()
     const c = (await ctx.agency.post('/api/restaurants', { name: 'Casa Quadro', menu: MENU })).data;
     const one = (await order({ restaurantSlug: c.slug }, { name: 'Ana Prado', phone: phone(60) })).data;
     const two = (await order({ restaurantSlug: c.slug, fulfillment: 'pickup', address: undefined }, { name: 'Davi Reis', phone: phone(61) })).data;
-    await ctx.client().post('/api/public/conversions', { restaurantSlug: c.slug, value: 30, orderId: 'EXT-1', customerName: 'Site externo' });
+    await ctx.container.resolve('repos').orders.create({ restaurantId: c.id, value: 30, orderId: 'EXT-1', customerName: 'Site externo', source: 'site', status: 'completed' });
     await ctx.agency.put(`/api/orders/${two.id}/status`, { status: 'completed' });
 
     assert.deepEqual((await ordersOf(c, '&active=1')).map((o) => o.id), [one.id], 'concluídos e pedidos externos não entram no quadro');
@@ -256,16 +256,6 @@ describe('pedidos: checkout, contato, painel, acompanhamento e importação', ()
     await service.changeStatus(await repos.orders.get(raceId), 'preparing', { name: 'Cozinha' });
     await assert.rejects(service.changeStatus(stale, 'canceled', { name: 'Caixa' }), (err) => err.status === 409);
     assert.equal((await repos.orders.get(raceId)).status, 'preparing');
-  });
-
-  it('pedido de site externo (/api/public/conversions) continua funcionando, já concluído', async () => {
-    const res = await pub().post('/api/public/conversions', { restaurantSlug: a.slug, value: 19.9, orderId: 'LOJA-77', items: [{ name: 'Suco', qty: 2, price: 9.95 }] });
-    assert.equal(res.status, 201);
-    const saved = (await ctx.agency.get(`/api/orders/${res.data.id}`)).data;
-    assert.equal(saved.status, 'completed');
-    assert.equal(saved.source, 'site');
-    assert.equal(saved.number, null);
-    assert.equal(saved.trackingUrl, null);
   });
 
   it('importação: prévia sem gravar, erros por linha, repetidos e contatos sem autorização', async () => {

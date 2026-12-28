@@ -73,7 +73,7 @@ Roda a bateria completa com o PostgreSQL embutido e repete os testes HTTP pelo d
 | 4. Segmentação | **Campanha → Público**: tags e filtros de compra (última compra, pedidos, gasto, aniversário, bairro, item, dia preferido), somente contatos autorizados |
 | 5. Disparo | Fila com intervalos aleatórios, limite diário, horário comercial, teste, agendamento, pausa e cancelamento |
 | 6. Conversão | Um link único por cliente (`/r/xxxx`), que registra o clique e redireciona com UTMs |
-| 7. Compra | Pedido no site próprio (`/api/public/orders`), atribuído à campanha quando vem do link; sites externos informam a venda por `/api/public/conversions` ou pelo script `/t.js` |
+| 7. Compra | Pedido no site próprio (`/api/public/orders`), atribuído à campanha quando vem do link; sites externos informam a venda que veio de um link de campanha pelo script `/t.js` (ou `/api/public/conversions`) |
 | 8. Análise | Painel e página da campanha com entregas, leituras, cliques, pedidos e receita em tempo real |
 
 LGPD: a importação exige confirmar o consentimento. Quem responde **SAIR** é descadastrado automaticamente e recebe uma confirmação.
@@ -111,7 +111,7 @@ O sistema se considera **no ar** com `NODE_ENV=production` ou com `PUBLIC_URL` f
 - **Limite de tentativas de login**, em 15 minutos: 5 erros no mesmo e-mail e IP, 30 no mesmo IP, 50 no mesmo e-mail. Acertar a senha não conta. Há limites também na troca da própria senha, no "Esqueci minha senha", nos links e nas rotas públicas (pedidos, indicação e vendas de sites externos). Os valores ficam em `src/http/protection.js`; as contagens ficam na memória e zeram ao reiniciar.
 - **Proxy:** se houver um proxy em outra máquina (Cloudflare, Render, balanceador), defina `TRUST_PROXY` com quantos existem no caminho (ex.: `1`). Sem isso, todos parecem o mesmo IP e dividem o mesmo limite. Um proxy na própria máquina (nginx) já é reconhecido.
 - **Acessos de demonstração:** no ar, nascem sem senha. Se o banco ainda tiver algum com a senha publicada aqui, o servidor avisa ao subir.
-- **Pendente:** `/api/public/conversions` aceita vendas sem autenticação (o script `/t.js` roda no navegador do cliente). Quem conhece o endereço do restaurante consegue registrar vendas falsas nos relatórios.
+- **Vendas de sites externos** (`/t.js` e `/api/public/conversions`): só entram com o código (`ref`) de um link de campanha aberto nos últimos 7 dias, até 5 vendas por link (1, se o site não mandar o número do pedido) e até R$ 5.000 cada. A rota é aberta, porque o script roda no navegador do cliente: quem recebeu a campanha ainda pode informar uma venda que não houve, dentro desses limites. Os valores ficam em `src/services/OrderService.js`.
 
 ## Aprovação de campanhas pelo restaurante
 

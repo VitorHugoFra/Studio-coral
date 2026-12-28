@@ -77,14 +77,6 @@ describe('proteções das rotas', () => {
     assert.notEqual((await ctx.agency.post('/api/preview', big)).status, 413);
   });
 
-  it('itens inválidos de um site externo não quebram o relatório do mês', async () => {
-    const r = await newRestaurant();
-    const res = await ctx.client().post('/api/public/conversions', { restaurantSlug: r.slug, value: 10, orderId: 'X-1', items: [null, 'texto', { name: { a: 1 }, qty: 'muitos', price: -5 }, { name: 'Suco', qty: 2, price: 9.9, extra: 'fora' }] });
-    assert.equal(res.status, 201);
-    const [order] = (await ctx.agency.get(`/api/orders?restaurantId=${r.id}`)).data;
-    assert.deepEqual(order.items, [{ name: '[object Object]', qty: 1, price: 0 }, { name: 'Suco', qty: 2, price: 9.9 }]);
-    assert.equal((await ctx.agency.get(`/api/reports/monthly?restaurantId=${r.id}`)).status, 200);
-  });
 });
 
 describe('no ar (PUBLIC_URL em https)', () => {

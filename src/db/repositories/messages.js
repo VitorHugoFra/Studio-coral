@@ -58,6 +58,11 @@ class MessagesRepo extends Repository {
     return this.first('code = $1', [String(code)]);
   }
 
+  /** A mensagem do link, com a linha travada até o fim da transação. */
+  async lockByCode(code) {
+    return this.map(await this.db.one('SELECT * FROM messages WHERE code = $1 FOR UPDATE', [String(code)]));
+  }
+
   async byProviderId(providerMessageId) {
     return providerMessageId ? this.first('provider_message_id = $1', [String(providerMessageId)]) : null;
   }
