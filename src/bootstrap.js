@@ -15,7 +15,10 @@ const { PdfService } = require('./services/PdfService');
 const { OrderService } = require('./services/OrderService');
 const { ReferralService } = require('./services/ReferralService');
 const { PaymentService } = require('./services/PaymentService');
+const { IfoodService } = require('./services/IfoodService');
 const { createLimiters } = require('./http/protection');
+const { SimulatedIfood } = require('./ifood/providers/SimulatedIfood');
+const { IfoodMerchantApi } = require('./ifood/providers/IfoodMerchantApi');
 
 /**
  * Composição da aplicação (composition root).
@@ -45,7 +48,14 @@ function buildContainer({ config = defaultConfig, db, logger = console, override
   c.register('media', (x) => new MediaService({ config: x.resolve('config') }));
   c.register('analytics', (x) => new AnalyticsService({ repos: x.resolve('repos') }));
   c.register('referrals', (x) => new ReferralService({ repos: x.resolve('repos'), messaging: x.resolve('messaging'), templates: x.resolve('templates'), config: x.resolve('config'), logger: x.resolve('logger') }));
-  c.register('orders', (x) => new OrderService({ repos: x.resolve('repos'), events: x.resolve('events'), config: x.resolve('config'), referrals: x.resolve('referrals'), payments: x.resolve('payments'), logger: x.resolve('logger') }));
+  c.register('orders', (x) => new OrderService({ repos: x.resolve('repos'), events: x.resolve('events'), config: x.resolve('config'), referrals: x.resolve('referrals'), payments: x.resolve('payments'), ifood: x.resolve('ifood'), logger: x.resolve('logger') }));
+  // iFood: o simulador e, com as credenciais no .env, a API real. Cada restaurante escolhe o seu
+  c.register('ifood.gateway', () => new SimulatedIfood());
+  c.register('ifood.api', (x) => {
+    const { clientId, clientSecret } = x.resolve('config').ifood || {};
+    return clientId && clientSecret ? new IfoodMerchantApi({ clientId, clientSecret }) : null;
+  });
+  c.register('ifood', (x) => new IfoodService({ repos: x.resolve('repos'), config: x.resolve('config'), events: x.resolve('events'), logger: x.resolve('logger'), simulated: x.resolve('ifood.gateway'), api: x.resolve('ifood.api') }));
   // Pagamento online (etapa 5); 'payments.factories' troca o Asaas nos testes
   c.register('payments.factories', () => ({}));
   c.register('payments', (x) => new PaymentService({ repos: x.resolve('repos'), config: x.resolve('config'), events: x.resolve('events'), logger: x.resolve('logger'), factories: x.resolve('payments.factories') }));

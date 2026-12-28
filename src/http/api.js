@@ -22,7 +22,7 @@ const stable = (value) => JSON.stringify(value, (_key, v) => (v && typeof v === 
   ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
   : v));
 
-const RESTAURANT_FIELDS = ['name', 'segment', 'city', 'siteUrl', 'phone', 'audience', 'products', 'goals', 'tone', 'color', 'coupon', 'menu', 'tagline', 'instagram', 'emoji', 'address', 'hours', 'requireApproval', 'banners', 'logoUrl', 'referral', 'payment'];
+const RESTAURANT_FIELDS = ['name', 'segment', 'city', 'siteUrl', 'phone', 'audience', 'products', 'goals', 'tone', 'color', 'coupon', 'menu', 'tagline', 'instagram', 'emoji', 'address', 'hours', 'requireApproval', 'banners', 'logoUrl', 'referral', 'payment', 'ifood'];
 const CAMPAIGN_FIELDS = ['name', 'restaurantId', 'objective', 'occasion', 'message', 'mediaUrl', 'destinationUrl', 'coupon', 'segment', 'includeFooter', 'cloudTemplate', 'notes'];
 
 /** Rotas autenticadas do painel (/api/*). */
@@ -43,6 +43,7 @@ function createApi(container) {
   const orderService = container.resolve('orders');
   const referralService = container.resolve('referrals');
   const paymentService = container.resolve('payments');
+  const ifoodService = container.resolve('ifood');
   const limiters = container.resolve('limiters');
 
   const router = express.Router();
@@ -100,6 +101,9 @@ function createApi(container) {
     ['GET', /^\/campaigns\/[^/]+(\/messages)?$/],
     ['GET', /^\/orders\/[^/]+$/],
     ['PUT', /^\/orders\/[^/]+\/status$/],
+    ['GET', /^\/ifood\/problems$/],
+    ['GET', /^\/orders\/[^/]+\/cancellation-reasons$/],
+    ['POST', /^\/orders\/[^/]+\/dispute$/],
     ['POST', /^\/campaigns\/[^/]+\/(approve|request-changes)$/],
     ['PUT', /^\/me\/password$/],
     // Acessos da equipe: o AccessService deixa só o gerente, e só no próprio restaurante
@@ -147,7 +151,7 @@ function createApi(container) {
   }));
 
   router.get('/meta', (req, res) => {
-    res.json({ variables: TemplateService.VARIABLES, ideas: CAMPAIGN_IDEAS, publicUrl: config.publicUrl });
+    res.json({ variables: TemplateService.VARIABLES, ideas: CAMPAIGN_IDEAS, publicUrl: config.publicUrl, ifoodApi: !!container.resolve('ifood.api') });
   });
 
   // ── Restaurantes (Diagnóstico) ─────────────────────────────
@@ -200,6 +204,7 @@ function createApi(container) {
     if (data.referral !== undefined) data.referral = ReferralService.normalizeRule(data.referral);
     // Pagamento: a chave colada vira a parte secreta cifrada (payment_secret), que nunca volta na resposta
     if (data.payment !== undefined) Object.assign(data, await paymentService.configPatch(null, data.payment));
+    if (data.ifood !== undefined) data.ifood = (await ifoodService.configPatch(null, data.ifood)).ifood;
     if (!data.name?.trim()) throw new Error('Informe o nome do restaurante.');
     const r = await repos.restaurants.create({ color: '#73350c', emoji: '🍽️', menu: [], ...data, slug: await uniqueSlug(data.name) });
     res.status(201).json(await withCountsOne(r));
@@ -211,6 +216,7 @@ function createApi(container) {
     const data = pick(req.body || {}, RESTAURANT_FIELDS);
     if (data.referral !== undefined) data.referral = ReferralService.normalizeRule(data.referral);
     if (data.payment !== undefined) Object.assign(data, await paymentService.configPatch(r, data.payment));
+    if (data.ifood !== undefined) data.ifood = (await ifoodService.configPatch(r, data.ifood)).ifood;
     if (data.name && data.name !== r.name) data.slug = await uniqueSlug(data.name, r.id);
     res.json(await withCountsOne(await repos.restaurants.update(r, data)));
   }));
@@ -227,6 +233,20 @@ function createApi(container) {
     if (!r) throw notFound('Restaurante não encontrado');
     if (!r.payment) throw new Error('Salve a configuração do pagamento antes de testar.');
     res.json(await paymentService.testConnection(r));
+  }));
+
+  // iFood de verdade (só a agência): confere a permissão do aplicativo na loja
+  router.post('/restaurants/:id/ifood/test', wrap(async (req, res) => {
+    const r = await repos.restaurants.get(req.params.id);
+    if (!r) throw notFound('Restaurante não encontrado');
+    res.json(await ifoodService.testConnection(r));
+  }));
+
+  // iFood simulado (só a agência): um pedido de teste chega ao quadro como chegaria um de verdade
+  router.post('/restaurants/:id/ifood/simulate', wrap(async (req, res) => {
+    const r = await repos.restaurants.get(req.params.id);
+    if (!r) throw notFound('Restaurante não encontrado');
+    res.status(202).json(ifoodService.simulateOrder(r));
   }));
 
   router.delete('/restaurants/:id', wrap(async (req, res) => {
@@ -385,6 +405,7 @@ function createApi(container) {
     const { status, source, search, from, to, active, limit } = req.query;
     // Pedidos online esperando o pagamento (ficam fora do quadro)
     if (req.query.awaitingPayment === '1') return res.json(await orderViews(await repos.orders.awaitingPayment(scopeOf(req, req.query.restaurantId))));
+    if (req.query.disputes === '1') return res.json(await orderViews(await repos.orders.openDisputes(scopeOf(req, req.query.restaurantId))));
     const list = await repos.orders.list({
       restaurantId: scopeOf(req, req.query.restaurantId),
       status,
@@ -401,14 +422,30 @@ function createApi(container) {
   router.get('/orders/:id', wrap(async (req, res) => res.json((await orderViews([await ownOrder(req)]))[0])));
 
   router.put('/orders/:id/status', wrap(async (req, res) => {
-    const saved = await orderService.changeStatus(await ownOrder(req), String(req.body?.status || ''), req.user);
+    const saved = await orderService.changeStatus(await ownOrder(req), String(req.body?.status || ''), req.user, { cancellationCode: req.body?.cancellationCode });
     res.json((await orderViews([saved]))[0]);
+  }));
+
+  // iFood: o que está impedindo pedidos de chegar agora
+  router.get('/ifood/problems', wrap(async (req, res) => res.json(await ifoodService.problems(scopeOf(req, req.query.restaurantId)))));
+
+  // iFood: motivos aceitos para cancelar e resposta à negociação aberta pelo cliente
+  router.get('/orders/:id/cancellation-reasons', wrap(async (req, res) => res.json(await ifoodService.cancellationReasons(await ownOrder(req)))));
+
+  router.post('/orders/:id/dispute', wrap(async (req, res) => {
+    const { accept, reason } = req.body || {};
+    res.json((await orderViews([await ifoodService.answerDispute(await ownOrder(req), { accept, reason }, req.user)]))[0]);
+  }));
+
+  router.post('/orders/:id/ifood/simulate-dispute', wrap(async (req, res) => {
+    ifoodService.simulateDispute(await ownOrder(req));
+    res.status(202).json({ ok: true });
   }));
 
   // Importação de planilha (só a agência): a prévia valida sem gravar; a importação grava o que a prévia mostrou
   router.post('/orders/import/preview', wrap(async (req, res) => {
-    const { restaurantId, rows } = req.body || {};
-    res.json(await orderService.previewImport({ restaurantId, rows }));
+    const { restaurantId, rows, channel } = req.body || {};
+    res.json(await orderService.previewImport({ restaurantId, rows, channel }));
   }));
 
   router.post('/orders/import', wrap(async (req, res) => {
