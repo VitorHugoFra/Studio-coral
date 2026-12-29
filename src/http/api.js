@@ -6,6 +6,7 @@ const { ReportService } = require('../services/ReportService');
 const input = require('../services/orderInput');
 const audienceFilters = require('../services/audienceFilters');
 const { ReferralService } = require('../services/ReferralService');
+const { clientKey, tooMany, limitByIp } = require('./protection');
 
 const slugify = (s) => String(s || '')
   .normalize('NFD').replace(/[̀-ͯ]/g, '')
@@ -42,6 +43,7 @@ function createApi(container) {
   const orderService = container.resolve('orders');
   const referralService = container.resolve('referrals');
   const paymentService = container.resolve('payments');
+  const limiters = container.resolve('limiters');
 
   const router = express.Router();
   // Códigos SQLSTATE têm 5 caracteres (maiúsculas e dígitos); os códigos da mensageria são minúsculos.
@@ -58,7 +60,22 @@ function createApi(container) {
 
   // ── Autenticação ───────────────────────────────────────────
   router.post('/auth/login', wrap(async (req, res) => {
-    const token = await auth.login(req.body?.email || '', req.body?.password || '');
+    const ip = clientKey(req);
+    const mail = String(req.body?.email || '').trim().toLowerCase().slice(0, 254);
+    const { loginPair, loginIp, loginAccount } = limiters;
+    // A tentativa conta antes de conferir a senha (várias ao mesmo tempo não passam do limite). Primeiro o par IP e
+    // e-mail: quem insiste num acesso já bloqueado não gasta as tentativas dos colegas do mesmo IP
+    const wait = loginPair.hit(`${ip}|${mail}`) || loginIp.hit(ip) || loginAccount.hit(mail);
+    if (wait) return tooMany(res, wait);
+    const forgive = () => { loginPair.reset(`${ip}|${mail}`); loginIp.refund(ip); loginAccount.refund(mail); };
+    let token;
+    try {
+      token = await auth.login(req.body?.email || '', req.body?.password || '');
+    } catch (err) {
+      forgive(); // falha do banco não é tentativa errada
+      throw err;
+    }
+    if (token) forgive();
     if (!token) return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
     auth.setCookie(res, token);
     return res.json({ ok: true, user: auth.verify(token) });
@@ -66,9 +83,9 @@ function createApi(container) {
   router.post('/auth/logout', (req, res) => { auth.clearCookie(res); res.json({ ok: true }); });
 
   // "Esqueci minha senha" e a página do link (/senha#token). O token vai no corpo, nunca na URL
-  router.post('/auth/forgot', wrap(async (req, res) => res.json({ ok: true, ...(await access.requestReset(req.body?.email)) })));
-  router.post('/auth/link', wrap(async (req, res) => res.json(await access.inspectLink(req.body?.token))));
-  router.post('/auth/link/password', wrap(async (req, res) => {
+  router.post('/auth/forgot', limitByIp(limiters.forgot), wrap(async (req, res) => res.json({ ok: true, ...(await access.requestReset(req.body?.email)) })));
+  router.post('/auth/link', limitByIp(limiters.link), wrap(async (req, res) => res.json(await access.inspectLink(req.body?.token))));
+  router.post('/auth/link/password', limitByIp(limiters.link), wrap(async (req, res) => {
     res.json({ ok: true, ...(await access.redeemLink(req.body?.token, req.body?.password)) });
   }));
 
@@ -107,10 +124,15 @@ function createApi(container) {
   router.get('/auth/me', (req, res) => res.json({ user: req.user }));
 
   router.put('/me/password', wrap(async (req, res) => {
+    // Uma sessão esquecida aberta não pode servir para adivinhar a senha
+    const key = req.user.userId || 'agency';
+    const wait = limiters.ownPassword.hit(key);
+    if (wait) return tooMany(res, wait);
     await access.changeOwnPassword(req.user, req.body || {});
+    limiters.ownPassword.reset(key);
     // As outras sessões da pessoa caem (são de antes da troca); esta continua, com uma sessão nova
     auth.setCookie(res, auth.tokenFor(req.user));
-    res.json({ ok: true });
+    return res.json({ ok: true });
   }));
 
   // ── Tempo real ─────────────────────────────────────────────

@@ -325,8 +325,9 @@ document.addEventListener('alpine:init', () => {
         ];
       },
       get summaryText() {
+        const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
         const r = this.r; const t = r.totals;
-        if (!t.sent) return `Em ${r.monthLabel} não houve envios de campanha para a base do ${r.restaurant.name}.`;
+        if (!t.sent) return `Em ${r.monthLabel} não houve envios de campanha para a base do ${esc(r.restaurant.name)}.`; // vai por x-html
         const n = r.campaigns.length;
         let s = `Em ${r.monthLabel}, ${n === 1 ? 'uma campanha foi enviada' : `<b>${n} campanhas</b> foram enviadas`} para <b>${t.sent} clientes</b>. `;
         s += `${t.read} leram a mensagem, <b>${t.clicked}</b> abriram o link e <b>${t.orders}</b> fizeram pedido pelo site, somando <b>${this.money(t.revenue)}</b>`;

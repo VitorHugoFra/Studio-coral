@@ -15,6 +15,7 @@ const { PdfService } = require('./services/PdfService');
 const { OrderService } = require('./services/OrderService');
 const { ReferralService } = require('./services/ReferralService');
 const { PaymentService } = require('./services/PaymentService');
+const { createLimiters } = require('./http/protection');
 
 /**
  * Composição da aplicação (composition root).
@@ -29,6 +30,7 @@ function buildContainer({ config = defaultConfig, db, logger = console, override
   c.value('logger', logger);
   c.value('db', db);
   c.register('repos', (x) => createRepositories(x.resolve('db')));
+  c.register('limiters', (x) => createLimiters(x.resolve('config')));
   c.register('events', () => new EventBus());
   c.register('auth', (x) => new AuthService({ config: x.resolve('config'), repos: x.resolve('repos') }));
   registerMail(c);

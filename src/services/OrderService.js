@@ -18,6 +18,18 @@ const conflict = (message) => Object.assign(new Error(message), { status: 409 })
 /** Pedido repetido no checkout: desfaz a transação (inclusive o número reservado) e devolve o pedido que já existe. */
 class DuplicateOrder extends Error {}
 
+/** Itens informados por um site externo (qualquer um pode chamar): só os campos conhecidos, com tipo e tamanho certos. */
+const externalItems = (items) => (Array.isArray(items) ? items : []).slice(0, 50)
+  .filter((it) => it && typeof it === 'object' && !Array.isArray(it))
+  .map((it) => {
+    const number = (v, max) => Math.min(Math.max(0, Number(v) || 0), max);
+    return {
+      name: text(it.name, 120) || 'Item',
+      qty: number(it.qty, 999) || 1,
+      ...(it.price === undefined || it.price === null ? {} : { price: round2(number(it.price, input.MAX_VALUE)) }),
+    };
+  });
+
 /**
  * Regras do pedido: checkout do site, contato do cliente final, status (painel do restaurante),
  * pedidos de sites externos e importação de planilhas. As rotas só traduzem HTTP para cá.
@@ -202,10 +214,10 @@ class OrderService {
       messageId: message?.id || null,
       contactId: message?.contactId || null,
       code: message?.code || null,
-      customerName: customerName || message?.name || null,
-      orderId: orderId ? String(orderId) : null,
+      customerName: text(customerName, 120) || message?.name || null,
+      orderId: orderId ? text(orderId, 100) : null,
       value: Math.min(Math.max(0, Number(value) || 0), input.MAX_VALUE),
-      items: Array.isArray(items) ? items.slice(0, 50) : [],
+      items: externalItems(items),
       source: message ? 'campaign' : 'site',
       status: 'completed',
     });

@@ -1,5 +1,7 @@
 const express = require('express');
 const path = require('path');
+const { limitByIp } = require('./protection');
+const { isExposed } = require('../security');
 
 const BOT_UA = /whatsapp|facebookexternalhit|facebot|bot|crawler|spider|preview|slurp|telegram/i;
 
@@ -23,6 +25,7 @@ function createPublicRoutes(container) {
   const orders = container.resolve('orders');
   const referrals = container.resolve('referrals');
   const payments = container.resolve('payments');
+  const limiters = container.resolve('limiters');
 
   const router = express.Router();
   const publicDir = path.join(__dirname, '..', '..', 'public');
@@ -69,7 +72,7 @@ function createPublicRoutes(container) {
   });
 
   // ── Pedidos ────────────────────────────────────────────────
-  router.post('/api/public/orders', userError(async (req, res) => {
+  router.post('/api/public/orders', limitByIp(limiters.orders), userError(async (req, res) => {
     const { order, duplicated, referral } = await orders.placeSiteOrder(req.body || {});
     return res.status(duplicated ? 200 : 201).json({
       ok: true,
@@ -108,7 +111,7 @@ function createPublicRoutes(container) {
   router.get('/pedido/:code', (req, res) => res.sendFile(path.join(publicDir, 'pedido.html')));
 
   // ── Indicação (etapa 4) ────────────────────────────────────
-  router.post('/api/public/referrals', userError(async (req, res) => {
+  router.post('/api/public/referrals', limitByIp(limiters.referrals), userError(async (req, res) => {
     const { restaurant, link, editToken, existing } = await referrals.createLink(req.body || {});
     return res.status(existing ? 200 : 201).json(referrals.linkView(restaurant, link, existing ? { existing: true } : { editToken }));
   }));
@@ -146,7 +149,7 @@ function createPublicRoutes(container) {
 
   // ── Pedidos de sites externos (script /t.js) ───────────────
   router.options('/api/public/conversions', cors);
-  router.post('/api/public/conversions', cors, userError(async (req, res) => {
+  router.post('/api/public/conversions', cors, limitByIp(limiters.conversions), userError(async (req, res) => {
     const order = await orders.recordConversion(req.body || {});
     if (!order) return res.json({ ok: true, duplicated: true });
     return res.status(201).json({ ok: true, id: order.id });
@@ -187,7 +190,8 @@ function createPublicRoutes(container) {
   router.get('/webhooks/whatsapp', (req, res) => {
     const provider = messaging.provider('whatsapp-cloud') || messaging.instance('whatsapp-cloud');
     const challenge = provider.verifyWebhook(req.query);
-    return challenge ? res.status(200).send(challenge) : res.sendStatus(403);
+    // Texto puro: o valor vem da URL e, como HTML, rodaria script no endereço do painel
+    return challenge ? res.status(200).type('text/plain').send(String(challenge)) : res.sendStatus(403);
   });
 
   // ── Webhook do Asaas (um por restaurante; token no cabeçalho asaas-access-token) ─
@@ -197,6 +201,8 @@ function createPublicRoutes(container) {
   }));
 
   router.post('/webhooks/whatsapp', (req, res) => {
+    // Sem o App Secret não dá para saber se foi a Meta que mandou: no ar, recusa (dariam para forjar descadastros)
+    if (!config.messaging.whatsappCloud.appSecret && isExposed(config)) return res.sendStatus(401);
     const provider = messaging.instance('whatsapp-cloud');
     if (!provider.isValidSignature(req.rawBody, req.headers['x-hub-signature-256'])) return res.sendStatus(401);
     provider.handleWebhook(req.body);

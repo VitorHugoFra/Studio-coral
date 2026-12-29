@@ -209,7 +209,8 @@ function planOrders({ rand, data, customers, now, staff }) {
   return orders;
 }
 
-async function seed(repos, { reset = false } = {}) {
+/** `demoPasswords: false`: os acessos de demonstração nascem sem senha (a agência gera o link na tela Acessos). */
+async function seed(repos, { reset = false, demoPasswords = true } = {}) {
   if (reset) await repos.reset();
   const rand = rng(42);
   const orderRand = rng(2026);
@@ -229,11 +230,11 @@ async function seed(repos, { reset = false } = {}) {
       });
       const login = RESTAURANT_USERS[data.slug];
       if (login) {
-        await r.users.create({ restaurantId: restaurant.id, role: 'manager', name: login.name, email: login.email, passwordHash: AuthService.hashPassword(login.password) });
+        await r.users.create({ restaurantId: restaurant.id, role: 'manager', name: login.name, email: login.email, passwordHash: demoPasswords ? AuthService.hashPassword(login.password) : null });
       }
       const team = TEAM_USERS[data.slug];
       if (team) {
-        await r.users.create({ restaurantId: restaurant.id, role: 'staff', name: team.name, email: team.email, passwordHash: AuthService.hashPassword(team.password) });
+        await r.users.create({ restaurantId: restaurant.id, role: 'staff', name: team.name, email: team.email, passwordHash: demoPasswords ? AuthService.hashPassword(team.password) : null });
       }
 
       // Contatos fictícios
@@ -484,7 +485,17 @@ function resetRefusal({ databaseUrl, args }) {
   return `npm run seed apaga TODOS os dados de ${maskUrl(databaseUrl)}. Para confirmar, rode: npm run seed -- --force`;
 }
 
-module.exports = { seed, resetRefusal };
+/** E-mails de demonstração que ainda entram com a senha publicada no README. */
+async function publicDemoLogins(repos) {
+  const open = [];
+  for (const { email, password } of [...Object.values(RESTAURANT_USERS), ...Object.values(TEAM_USERS)]) {
+    const user = await repos.users.byEmail(email);
+    if (user && AuthService.checkPassword(password, user.passwordHash)) open.push(email);
+  }
+  return open;
+}
+
+module.exports = { seed, resetRefusal, publicDemoLogins };
 
 if (require.main === module) {
   (async () => {
@@ -493,6 +504,7 @@ if (require.main === module) {
     const { Database } = require('./db/Database');
     const { migrate } = require('./db/migrate');
     const { createRepositories } = require('./db/repositories');
+    const { isExposed } = require('./security');
     /* eslint-enable global-require */
     const args = process.argv.slice(2);
     const refusal = resetRefusal({ databaseUrl: config.databaseUrl, args });
@@ -507,7 +519,7 @@ if (require.main === module) {
       await migrate(db);
       const repos = createRepositories(db);
       await repos.settings.load();
-      await seed(repos, { reset: args.includes('--reset') });
+      await seed(repos, { reset: args.includes('--reset'), demoPasswords: !isExposed(config) });
       console.log('🌱 Base de demonstração recriada.');
     } finally {
       await db.close();

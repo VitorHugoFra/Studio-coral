@@ -3,7 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const baseConfig = require('../../src/config');
+// Senha e chave próprias: o código não tem valor padrão, e o teste não depende do .env da máquina
+const baseConfig = {
+  ...require('../../src/config'),
+  publicUrl: 'http://127.0.0.1',
+  admin: { name: 'Equipe Teste', email: 'admin@teste.com.br', password: 'senha-admin-123' },
+  sessionSecret: 'segredo-dos-testes-com-mais-de-32-letras',
+};
 const { Database } = require('../../src/db/Database');
 const { createApp } = require('../../src/app');
 const { startApp, waitFor, sleep } = require('../helpers/app');

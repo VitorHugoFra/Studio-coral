@@ -1,7 +1,10 @@
 const crypto = require('crypto');
+const { isHttps } = require('../security');
 
 const COOKIE = 'sc_session';
 const TTL = 1000 * 60 * 60 * 12; // 12h
+// Conferido quando o e-mail não existe: a resposta demora o mesmo e não revela quem tem acesso
+const NO_USER_HASH = `scrypt:${crypto.randomBytes(16).toString('hex')}:${crypto.randomBytes(64).toString('hex')}`;
 
 /**
  * Autenticação por cookie assinado (HMAC).
@@ -13,9 +16,13 @@ const TTL = 1000 * 60 * 60 * 12; // 12h
  *
  * A sessão leva a hora em que foi emitida (iat): trocar ou redefinir a senha
  * (users.password_changed_at) encerra as sessões anteriores daquela pessoa.
+ * A da agência leva uma marca da senha do .env (pv): trocar ADMIN_PASSWORD também a encerra.
  */
 class AuthService {
   constructor({ config, repos }) {
+    // Senha vazia nunca pode virar um login válido
+    if (!config.admin?.password || !config.sessionSecret) throw new Error('[auth] Defina ADMIN_PASSWORD e SESSION_SECRET.');
+    this.config = config;
     this.admin = config.admin;
     this.secret = config.sessionSecret;
     this.repos = repos;
@@ -50,14 +57,21 @@ class AuthService {
   verify(token) {
     if (!token || !token.includes('.')) return null;
     const [body, sig] = token.split('.');
-    const expected = crypto.createHmac('sha256', this.secret).update(body).digest('base64url');
-    if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+    const expected = Buffer.from(crypto.createHmac('sha256', this.secret).update(body).digest('base64url'));
+    const got = Buffer.from(sig); // compara em bytes: um caractere fora do ASCII muda o tamanho
+    if (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) return null;
     try {
-      const data = JSON.parse(Buffer.from(body, 'base64url').toString());
+      const { pv, ...data } = JSON.parse(Buffer.from(body, 'base64url').toString());
+      if (data.role !== 'restaurant' && pv !== this.adminMark()) return null;
       return data.exp > Date.now() ? data : null;
     } catch {
       return null;
     }
+  }
+
+  /** Marca da senha atual da agência (não dá para voltar dela à senha sem o SESSION_SECRET). */
+  adminMark() {
+    return crypto.createHmac('sha256', this.secret).update(`admin:${this.admin.password}`).digest('base64url').slice(0, 16);
   }
 
   safeEqual(a, b) {
@@ -69,7 +83,7 @@ class AuthService {
   /** Token de sessão para um usuário já identificado (usado também na geração do PDF). */
   tokenFor(user) {
     const now = Date.now();
-    return this.sign({ ...user, iat: now, exp: now + TTL });
+    return this.sign({ ...user, iat: now, exp: now + TTL, ...(user.role === 'restaurant' ? {} : { pv: this.adminMark() }) });
   }
 
   /** Sessão emitida antes da última troca de senha da pessoa (sessão sem iat é de antes desta regra). */
@@ -83,7 +97,8 @@ class AuthService {
       return this.tokenFor({ role: 'agency', email: this.admin.email, name: this.admin.name });
     }
     const user = await this.repos.users.byEmail(mail);
-    if (!user || !AuthService.checkPassword(password, user.passwordHash)) return null;
+    const valid = AuthService.checkPassword(password, user?.passwordHash || NO_USER_HASH);
+    if (!user?.passwordHash || !valid) return null;
     const restaurant = await this.repos.restaurants.get(user.restaurantId);
     if (!restaurant) return null;
     await this.repos.users.update(user, { lastLoginAt: new Date().toISOString() });
@@ -93,15 +108,25 @@ class AuthService {
   readCookie(req) {
     const raw = req.headers.cookie || '';
     const match = raw.split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`));
-    return match ? decodeURIComponent(match.slice(COOKIE.length + 1)) : null;
+    if (!match) return null;
+    try {
+      return decodeURIComponent(match.slice(COOKIE.length + 1));
+    } catch {
+      return null; // cookie malformado vale como sem sessão
+    }
+  }
+
+  /** Secure com PUBLIC_URL em https (ou pedido que chegou por https). Em http://localhost o cookie segue sem a marca. */
+  cookieFlags(res) {
+    return `HttpOnly; SameSite=Lax; Path=/${isHttps(this.config) || res.req?.secure ? '; Secure' : ''}`;
   }
 
   setCookie(res, token) {
-    res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${TTL / 1000}`);
+    res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; ${this.cookieFlags(res)}; Max-Age=${TTL / 1000}`);
   }
 
   clearCookie(res) {
-    res.setHeader('Set-Cookie', `${COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+    res.setHeader('Set-Cookie', `${COOKIE}=; ${this.cookieFlags(res)}; Max-Age=0`);
   }
 
   middleware() {
