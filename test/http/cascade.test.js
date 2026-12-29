@@ -15,6 +15,7 @@ describe('exclusões em cascata', () => {
     await ctx.agency.post(`/api/campaigns/${c.id}/start`, {});
     await waitFor(async () => (await ctx.agency.get(`/api/campaigns/${c.id}`)).data.status === 'completed', { message: 'campanha concluída' });
     const [m] = (await ctx.agency.get(`/api/campaigns/${c.id}/messages`)).data;
+    await location(m.code); // o clique no link, sem o qual a venda não entra
     await ctx.client().post('/api/public/conversions', { ref: m.code, value: 42, orderId: `PED-${i}` });
     return { campaign: c, message: m };
   }
@@ -33,7 +34,8 @@ describe('exclusões em cascata', () => {
     const [kept] = (await ctx.agency.get(`/api/orders?restaurantId=${r.id}`)).data;
     assert.equal(kept.orderId, 'PED-1');
     assert.equal(kept.campaignId, null);
-    assert.deepEqual((await ctx.client().post('/api/public/conversions', { restaurantSlug: r.slug, value: 42, orderId: 'PED-1' })).data, { ok: true, duplicated: true });
+    assert.equal(await ctx.container.resolve('repos').orders.createUnique({ restaurantId: r.id, orderId: 'PED-1', value: 42 }), null);
+    assert.equal((await ctx.client().post('/api/public/conversions', { ref: message.code, value: 42, orderId: 'PED-9' })).status, 404, 'o link saiu com a campanha');
   });
 
   it('não exclui restaurante com campanha em andamento', async () => {

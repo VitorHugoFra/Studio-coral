@@ -27,7 +27,8 @@ describe('painel, relatório mensal e configurações', () => {
     await fetch(`${ctx.baseUrl}/r/${m.code}`, { redirect: 'manual', headers: { 'User-Agent': 'Mozilla/5.0' } });
     const pub = ctx.client();
     await pub.post('/api/public/conversions', { ref: m.code, value: 100, orderId: 'A-1', items: [{ name: 'Pizza', qty: 2, price: 40 }, { name: 'Suco', qty: 1, price: 20 }] });
-    await pub.post('/api/public/conversions', { restaurantSlug: a.slug, value: 50, orderId: 'A-2' });
+    // Venda sem campanha
+    await ctx.container.resolve('repos').orders.create({ restaurantId: a.id, value: 50, orderId: 'A-2', source: 'site', status: 'completed' });
     await ctx.agency.post(`/api/restaurants/${a.id}/users`, { name: 'Dono A', email: 'dono@a.com.br', password: 'senha-dono-123' });
     rest = ctx.client();
     await rest.login('dono@a.com.br', 'senha-dono-123');

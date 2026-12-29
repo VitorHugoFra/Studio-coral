@@ -10,6 +10,8 @@ const SOURCES = new Set(['site', 'campaign', 'import', 'referral', 'ifood']);
 const DISCOUNT_RATE = 0.1; // cupom do site: 10%, como no site de demonstração desde a etapa 1
 const MAX_IMPORT_ROWS = 5000;
 const DAY = 864e5;
+/** Vendas de sites externos: vendas por link, valor máximo de cada uma (R$) e validade do clique (a mesma do /t.js). */
+const EXTERNAL = { perLink: 5, maxValue: 5000, clickMs: 7 * DAY };
 
 const { invalid, round2, text } = input;
 const notFound = (message) => Object.assign(new Error(message), { status: 404 });
@@ -197,33 +199,57 @@ class OrderService {
   }
 
   /**
-   * Pedido informado por um site externo (script /t.js ou POST /api/public/conversions): só a venda,
-   * já concluída, atribuída à campanha quando vem com o código do link. Devolve null se o número já existe.
+   * Pedido informado por um site externo (script /t.js ou POST /api/public/conversions): só a venda, já concluída.
+   * A rota é aberta (o script roda no navegador do cliente), então a venda só entra com o código de um link de
+   * campanha clicado há pouco, e com limites por link e por valor. Devolve null se a venda já foi registrada.
    */
   async recordConversion(body = {}) {
-    const { ref, value, orderId, items, restaurantSlug, customerName } = body;
-    const message = ref ? await this.repos.messages.byCode(String(ref)) : null;
-    const restaurant = message
-      ? await this.repos.restaurants.get(message.restaurantId)
-      : await this.repos.restaurants.bySlug(String(restaurantSlug || ''));
-    if (!restaurant) throw notFound('Referência ou restaurante não encontrado.');
-    // Número de pedido repetido no restaurante é ignorado (índice único, sem corrida)
-    const order = await this.repos.orders.createUnique({
-      restaurantId: restaurant.id,
-      campaignId: message?.campaignId || null,
-      messageId: message?.id || null,
-      contactId: message?.contactId || null,
-      code: message?.code || null,
-      customerName: text(customerName, 120) || message?.name || null,
-      orderId: orderId ? text(orderId, 100) : null,
-      value: Math.min(Math.max(0, Number(value) || 0), input.MAX_VALUE),
-      items: externalItems(items),
-      source: message ? 'campaign' : 'site',
-      status: 'completed',
+    const { ref, value, orderId, items, customerName } = body;
+    if (!ref) throw invalid('Informe o código do link da campanha (ref). Vendas sem campanha não são aceitas por aqui.');
+    const amount = Math.max(0, Number(value) || 0);
+    const id = orderId ? text(orderId, 100) : null;
+    const order = await this.repos.tx(async (r) => {
+      // O link fica travado até o fim: vendas ao mesmo tempo não passam do limite
+      const message = await r.messages.lockByCode(ref);
+      if (!message) throw notFound('Link de campanha não encontrado.');
+      const own = id && `${id} (${message.code})`;
+      const sales = await r.orders.externalOfMessage(message.id);
+      // Repetida: mesmo número neste link; sem número não dá para distinguir, então vale uma só
+      if (id ? sales.some((o) => o.orderId === id || o.orderId === own) : sales.length) return null;
+      const clicked = Date.parse(message.lastClickAt || message.clickedAt || '');
+      if (!(Date.now() - clicked < EXTERNAL.clickMs)) throw invalid('O link da campanha não foi aberto nos últimos 7 dias.');
+      if (amount > EXTERNAL.maxValue) {
+        this.logger.warn(`⚠ Venda externa recusada: R$ ${amount.toFixed(2)} no link ${message.code}, acima do limite.`);
+        throw invalid('Valor acima do limite para vendas de sites externos.');
+      }
+      if (sales.length >= EXTERNAL.perLink) throw invalid('Este link já registrou o máximo de vendas.');
+      const data = {
+        restaurantId: message.restaurantId,
+        campaignId: message.campaignId,
+        messageId: message.id,
+        contactId: message.contactId,
+        code: message.code,
+        customerName: text(customerName, 120) || message.name || null,
+        orderId: id,
+        value: round2(amount),
+        items: externalItems(items),
+        source: 'campaign',
+        status: 'completed',
+      };
+      let created = await r.orders.createUnique(data);
+      if (!created) {
+        // O número já existe. De outro link, não impede esta venda (senão bastaria registrar o número antes para bloqueá-la);
+        // deste cliente ou da planilha, é a mesma venda
+        const other = await r.orders.findByOrderId(message.restaurantId, id);
+        if (!other?.messageId || other.messageId === message.id) return null;
+        created = await r.orders.createUnique({ ...data, orderId: own });
+      }
+      if (created && !message.convertedAt) await r.messages.markConverted(message.id, created.createdAt);
+      return created;
     });
     if (!order) return null;
-    if (message && !message.convertedAt) await this.repos.messages.markConverted(message.id, order.createdAt);
-    this.events.publish('order', { ...order, restaurant: restaurant.name });
+    const restaurant = await this.repos.restaurants.get(order.restaurantId);
+    this.events.publish('order', { ...order, restaurant: restaurant?.name });
     return order;
   }
 

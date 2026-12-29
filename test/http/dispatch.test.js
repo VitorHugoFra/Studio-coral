@@ -94,7 +94,7 @@ describe('disparo, link rastreável, pedidos e descadastro', () => {
     assert.equal(stats.clickRate, 33.3);
   });
 
-  it('registra pedido atribuído, ignora repetido e aceita venda direta', async () => {
+  it('registra pedido atribuído, ignora repetido e recusa venda sem link de campanha', async () => {
     const pub = ctx.client();
     const m = messages[0];
     const created = await pub.post('/api/public/conversions', { ref: m.code, value: 59.9, orderId: 'PED-1', items: [{ name: 'Lasanha', qty: 1, price: 59.9 }] });
@@ -112,11 +112,13 @@ describe('disparo, link rastreável, pedidos e descadastro', () => {
     assert.equal(stats.ticket, 59.9);
     assert.equal(stats.conversionRate, 100);
 
-    assert.equal((await pub.post('/api/public/conversions', { restaurantSlug: r.slug, value: 30, orderId: 'PED-2', customerName: 'Balcão' })).status, 201);
-    assert.equal((await getCampaign()).stats.orders, 1, 'venda direta não entra na campanha');
-    const missing = await pub.post('/api/public/conversions', { restaurantSlug: 'nao-existe', value: 10 });
+    const direct = await pub.post('/api/public/conversions', { restaurantSlug: r.slug, value: 30, orderId: 'PED-2', customerName: 'Balcão' });
+    assert.equal(direct.status, 400);
+    assert.match(direct.data.error, /código do link da campanha/);
+    assert.equal((await getCampaign()).stats.orders, 1);
+    const missing = await pub.post('/api/public/conversions', { ref: 'nao-existe', restaurantSlug: r.slug, value: 10 });
     assert.equal(missing.status, 404);
-    assert.equal(missing.data.error, 'Referência ou restaurante não encontrado.');
+    assert.equal(missing.data.error, 'Link de campanha não encontrado.');
   });
 
   it('dados públicos do link e do restaurante', async () => {
