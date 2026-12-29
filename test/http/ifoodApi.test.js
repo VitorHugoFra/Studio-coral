@@ -169,6 +169,37 @@ describe('iFood de verdade no quadro (contra um servidor falso)', () => {
     assert.deepEqual((await ctx.agency.get(`/api/ifood/problems?restaurantId=${stranger.id}`)).data, []);
   });
 
+  it('detalhe que não abre: avisa na segunda falha, a tempo do aceite, e uma vez só', async () => {
+    const order = apiOrder(A);
+    fake.orders.set(order.id, order);
+    const before = problems.length;
+    const visible = async () => (await ctx.agency.get('/api/ifood/problems')).data.filter((p) => /lido/.test(p.message)).length;
+    const hidden = await visible();
+    fake.fail(`/orders/${order.id}`, 500, 500, 500, 500, 500, 500);
+    fake.emit(A, order.id, 'PLC');
+    await quietly(async () => {
+      await ifood.sync();
+      assert.equal(problems.length, before, 'uma falha só pode ser passageira');
+      await ifood.process(Date.now() + 40e3);
+      assert.equal(problems.length, before + 1);
+      assert.match(problems.at(-1).message, /Loja Real.*8 minutos/);
+      assert.ok((await visible()) >= Math.max(hidden, 1));
+      for (const s of [120, 300, 600, 1200, 2400]) await ifood.process(Date.now() + s * 1000);
+    });
+    assert.equal(problems.length, before + 1, 'e não repete ao desistir');
+    assert.equal(fake.count(`/orders/${order.id}`, 'GET'), 6, 'os limites de tentativa não mudam');
+    // Lido depois: sai da lista
+    const recovered = apiOrder(A);
+    fake.orders.set(recovered.id, recovered);
+    fake.fail(`/orders/${recovered.id}`, 500, 500);
+    fake.emit(A, recovered.id, 'PLC');
+    await quietly(async () => { await ifood.sync(); await ifood.process(Date.now() + 40e3); });
+    const listed = (await repos.ifoodEvents.lostSince(new Date(Date.now() - 36e5).toISOString())).find((l) => l.restaurantId === shop.id).orders;
+    await ifood.process(Date.now() + 200e3);
+    assert.equal((await find(recovered.id)).status, 'new');
+    assert.equal((await repos.ifoodEvents.lostSince(new Date(Date.now() - 36e5).toISOString())).find((l) => l.restaurantId === shop.id).orders, listed - 1);
+  });
+
   it('planilha: não repete o que a integração trouxe, mesmo religada, sem hora ou de antes da ligação', async () => {
     const at = (days, h, min = 0) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, h, min); };
     const two = (n) => String(n).padStart(2, '0');
@@ -184,13 +215,97 @@ describe('iFood de verdade no quadro (contra um servidor falso)', () => {
       const { data } = await ctx.agency.post('/api/orders/import/preview', { restaurantId: r.id, channel: 'iFood', rows: [{ line: 1, orderId: 'P1', date: value, total: '10' }] });
       return data.errors[0]?.error || 'entra';
     };
-    assert.match(await why(date(at(-7, 12))), /já chegou/, 'período anterior');
-    assert.match(await why(date(at(-7, 0), false)), /já chegou/, 'dia inteiro ligado');
+    assert.match(await why(date(at(-7, 12))), /integração ligada/, 'período anterior');
+    assert.match(await why(date(at(-7, 0), false)), /integração ligada/, 'dia inteiro ligado');
     assert.match(await why(date(at(-10, 0), false)), /a hora/, 'dia em que ligou');
     assert.match(await why(date(at(-10, 9, 30))), /já chegou/, 'recebido de antes da ligação');
     assert.equal(await why(date(at(-10, 8))), 'entra');
     assert.equal(await why(date(at(-3, 0), false)), 'entra', 'depois de desligar');
+    // Venda que a integração perdeu: entra com a confirmação da agência; a que chegou, nunca
+    await repos.orders.createUnique({ restaurantId: r.id, orderId: 'ifood-novo', source: 'ifood', status: 'completed', createdAt: at(-8, 20, 15).toISOString(), value: 10, items: [], external: { simulated: false, displayId: '7788' } });
+    const rows = [
+      { line: 1, orderId: 'L1', date: date(at(-7, 12)), total: '10' },
+      { line: 2, orderId: 'L2', date: date(at(-8, 20, 15)), total: '10' },
+      { line: 3, orderId: '#7788', date: date(at(-8, 20, 19)), total: '10' },
+      { line: 4, orderId: 'L4', date: date(at(-8, 0), false), total: '10' },
+      { line: 5, orderId: 'L5', date: date(at(-6, 0), false), total: '10' },
+    ];
+    const body = { restaurantId: r.id, channel: 'iFood', rows };
+    const plain = (await ctx.agency.post('/api/orders/import/preview', body)).data;
+    assert.deepEqual([plain.toImport, plain.notReceived], [0, 2]);
+    const sure = (await ctx.agency.post('/api/orders/import/preview', { ...body, includeMissing: true })).data;
+    assert.deepEqual([sure.toImport, sure.notReceived], [2, 2]);
+    assert.deepEqual(sure.errors.map((e) => e.orderId), ['L2', '#7788', 'L4']);
+    assert.equal((await ctx.agency.post('/api/orders/import', { ...body, includeMissing: true })).data.imported, 2);
     await repos.restaurants.remove(r.id);
+  });
+
+  it('planilha: número repetido em outro horário, dia sem hora e pedido que ainda pode chegar', async () => {
+    const at = (days, h, min = 0) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, h, min); };
+    const two = (n) => String(n).padStart(2, '0');
+    const date = (d, time = true) => `${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()}${time ? ` ${two(d.getHours())}:${two(d.getMinutes())}` : ''}`;
+    const r = (await ctx.agency.post('/api/restaurants', { name: 'Loja Planilha 2', ifood: { enabled: false, provider: 'api', merchantId: B } })).data;
+    await repos.restaurants.update(r.id, { ifood: { enabled: true, provider: 'api', merchantId: B, connectedAt: at(-10, 10).toISOString(), past: [] } });
+    await repos.orders.createUnique({ restaurantId: r.id, orderId: 'ifood-ontem', source: 'ifood', status: 'completed', createdAt: at(-8, 23, 40).toISOString(), value: 10, items: [], external: { simulated: false, displayId: '1234' } });
+    const recent = new Date(Date.now() - 2 * 36e5);
+    const rows = [
+      { line: 1, orderId: '1234', date: date(at(-7, 19, 40)), total: '50' }, // outro pedido, com o mesmo número curto
+      { line: 2, orderId: 'S1', date: date(at(-10, 0), false), total: '10' }, // dia em que ligou, sem hora
+      { line: 3, orderId: 'R1', date: date(recent), total: '10' },
+    ];
+    const body = { restaurantId: r.id, channel: 'iFood', rows };
+    for (const includeMissing of [false, true]) {
+      const { data } = await ctx.agency.post('/api/orders/import/preview', { ...body, includeMissing });
+      assert.deepEqual([data.notReceived, data.toImport], [1, includeMissing ? 1 : 0], JSON.stringify(data.errors));
+      assert.match(data.errors.find((e) => e.orderId === 'S1').error, /a hora/);
+      assert.match(data.errors.find((e) => e.orderId === 'R1').error, /ainda pode chegar/);
+    }
+    assert.equal((await ctx.agency.post('/api/orders/import', { ...body, includeMissing: true })).data.imported, 1);
+
+    // O evento do pedido importado chega depois: a venda não entra de novo. Um número igual de outro dia entra
+    const event = (createdAt) => { const o = apiOrder(B, { displayId: '1234', createdAt: createdAt.toISOString() }); fake.orders.set(o.id, o); return { id: o.id, type: 'placed', orderId: o.id, merchantId: B, provider: 'api', createdAt: o.createdAt }; };
+    const [late, other] = [event(new Date(at(-7, 19, 40).getTime() + 25e3)), event(at(-5, 19, 40))];
+    await quietly(async () => { await ifood.handle(late, r.id); await ifood.handle({ ...late, type: 'concluded' }, r.id); await ifood.handle(other, r.id); });
+    assert.equal(await repos.orders.findByOrderId(r.id, `ifood-${late.orderId}`), null);
+    assert.ok(await repos.orders.findByOrderId(r.id, `ifood-${other.orderId}`));
+    await repos.restaurants.remove(r.id);
+  });
+
+  it('detalhe adiado pelo iFood para depois do prazo: avisa já na primeira falha, uma vez só', async () => {
+    const order = apiOrder(A);
+    fake.orders.set(order.id, order);
+    const before = problems.length;
+    const lost = async () => (await repos.ifoodEvents.lostSince(new Date(Date.now() - 36e5).toISOString())).find((l) => l.restaurantId === shop.id)?.orders || 0;
+    const hidden = await lost();
+    fake.fail(`/orders/${order.id}`, { status: 429, headers: { 'Retry-After': '600' } }, 500);
+    fake.emit(A, order.id, 'PLC');
+    await quietly(async () => {
+      await ifood.sync();
+      assert.equal(problems.length, before + 1);
+      assert.match(problems.at(-1).message, /8 minutos/);
+      assert.equal(problems.at(-1).urgent, true);
+      assert.equal(await lost(), hidden + 1, 'e fica no alto de Pedidos');
+      await ifood.process(Date.now() + 601e3);
+    });
+    assert.equal(problems.length, before + 1);
+    await ifood.process(Date.now() + 1300e3);
+    assert.equal((await find(order.id)).status, 'new');
+  });
+
+  it('queda curta do iFood não deixa encerrar pedido em andamento; queda longa deixa', async () => {
+    const order = await place();
+    const stuck = async () => (await ctx.agency.get(`/api/orders/${order.id}`)).data.ifoodStuck;
+    const { polling } = ifood;
+    ifood.polling = {};
+    fake.fail(POLL, 503, 503, 503);
+    await quietly(async () => { for (let i = 0; i < 3; i += 1) await ifood.sync(['api']); });
+    assert.equal(ifood.polling.api.failures, 3);
+    assert.equal(await stuck(), false);
+    assert.equal((await ctx.agency.post(`/api/orders/${order.id}/ifood/close`, { to: 'canceled' })).status, 400);
+    assert.equal(ifood.isStuck(order, shop, Date.now() + 31 * 60e3), true);
+    await ifood.sync(['api']);
+    assert.equal(ifood.isStuck(order, shop, Date.now() + 31 * 60e3), false, 'voltou: conta de novo');
+    ifood.polling = polling;
   });
 
   it('ritmo: nunca abaixo de 30 s; com falha espera mais, avisa uma vez e volta ao normal', async () => {

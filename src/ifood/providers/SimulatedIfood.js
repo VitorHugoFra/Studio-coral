@@ -91,7 +91,9 @@ class SimulatedIfood extends IfoodGateway {
       pending: cash ? total : 0,
       changeFor: cash ? Math.ceil(total / 50) * 50 : null,
       paymentLabel: cash ? 'Dinheiro' : 'Pago pelo iFood',
+      paidLabel: cash ? null : 'Crédito Visa',
       scheduledFor: null,
+      preparationStart: null,
       ...data,
       fulfillment,
       deliveredBy,
@@ -106,6 +108,18 @@ class SimulatedIfood extends IfoodGateway {
     this.orders.set(order.id, { data: order, merchantId, read: false, confirmed: false, closed: false, dispute: null });
     this.emit('placed', { id: order.id, merchantId });
     return order;
+  }
+
+  /** O servidor reiniciou e a memória se perdeu: retoma, a partir do banco, o que o iFood ainda faria com cada pedido. */
+  resume(orders) {
+    for (const { status, external: x } of orders) {
+      if (this.orders.has(x.id)) continue;
+      const ref = { id: x.id, merchantId: x.merchantId };
+      const dispute = x.dispute?.id && !x.dispute.result ? x.dispute : null;
+      this.orders.set(x.id, { data: { createdAt: new Date(new Date(x.confirmBy).getTime() - CONFIRM_LIMIT_MS).toISOString(), deliveredBy: x.deliveredBy }, merchantId: x.merchantId, read: true, confirmed: status !== 'new', closed: false, dispute });
+      if (status === 'preparing' && x.readyAt && x.deliveredBy === 'ifood') this.later(20e3, 'dispatched', ref);
+      if (status === 'dispatched' || x.readyAt) this.later(60e3, 'concluded', ref);
+    }
   }
 
   /** O cliente abre uma negociação (botão "Simular negociação" e testes). */
@@ -129,7 +143,7 @@ class SimulatedIfood extends IfoodGateway {
     const now = this.now();
     for (const [id, order] of this.orders) {
       const ref = { id, merchantId: order.merchantId };
-      if (order.data && !order.confirmed && !order.closed && now - new Date(order.data.createdAt).getTime() >= CONFIRM_LIMIT_MS) {
+      if (order.data && !order.confirmed && !order.closed && now - Math.max(new Date(order.data.createdAt).getTime(), new Date(order.data.preparationStart || 0).getTime()) >= CONFIRM_LIMIT_MS) {
         this.emit('canceled', ref, { reason: 'O pedido não foi aceito em 8 minutos.' });
       }
       if (order.dispute && now >= new Date(order.dispute.expiresAt).getTime()) {

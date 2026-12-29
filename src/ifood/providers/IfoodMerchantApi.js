@@ -79,10 +79,11 @@ function mapBenefits(benefits) {
 
 function mapPayment(payments = {}) {
   const due = list(payments.methods).filter((m) => m.prepaid === false || upper(m.type) === 'OFFLINE');
+  const label = (m) => [METHOD[upper(m.method)] || m.method, m.card?.brand || m.wallet?.name].filter(Boolean).join(' ');
+  const paidLabel = list(payments.methods).filter((m) => !due.includes(m)).map(label).filter(Boolean).join(' + ') || null; // com a bandeira do cartão
   const pending = round2(payments.pending ?? due.reduce((s, m) => s + num(m.value), 0));
-  if (!(pending > 0)) return { pending: 0, changeFor: null, paymentLabel: 'Pago pelo iFood' };
-  const label = due.map((m) => [METHOD[upper(m.method)] || m.method, m.card?.brand].filter(Boolean).join(' ')).join(' + ');
-  return { pending, changeFor: num(due.find((m) => num(m.cash?.changeFor) > 0)?.cash.changeFor) || null, paymentLabel: label || 'Na entrega' };
+  if (!(pending > 0)) return { pending: 0, changeFor: null, paymentLabel: 'Pago pelo iFood', paidLabel };
+  return { pending, changeFor: num(due.find((m) => num(m.cash?.changeFor) > 0)?.cash.changeFor) || null, paymentLabel: due.map(label).join(' + ') || 'Na entrega', paidLabel };
 }
 
 function mapAddress(a) {
@@ -102,6 +103,7 @@ function mapAddress(a) {
 function mapOrder(o) {
   const fulfillment = FULFILLMENT[upper(o.orderType)] || null;
   const total = o.total || {};
+  const scheduled = upper(o.orderTiming) === 'SCHEDULED';
   const table = o.indoor?.table || o.dineIn?.table;
   const when = o.schedule?.deliveryDateTimeStart || o.delivery?.deliveryDateTime || o.takeout?.takeoutDateTime || o.dineIn?.deliveryDateTime || o.indoor?.deliveryDateTime;
   return {
@@ -121,7 +123,8 @@ function mapOrder(o) {
     additionalFees: num(total.additionalFees),
     total: num(total.orderAmount),
     ...mapPayment(o.payments),
-    scheduledFor: upper(o.orderTiming) === 'SCHEDULED' ? iso(when) : null,
+    scheduledFor: scheduled ? iso(when) : null,
+    preparationStart: scheduled ? iso(o.preparationStartDateTime) : null,
   };
 }
 
@@ -135,10 +138,10 @@ function mapOrder(o) {
 class IfoodMerchantApi extends IfoodGateway {
   static key = 'api';
 
-  constructor({ clientId, clientSecret, baseUrl = HOST, fetchImpl = globalThis.fetch, now = Date.now }) {
+  constructor({ clientId, clientSecret, baseUrl = HOST, fetchImpl = globalThis.fetch, now = Date.now, log = () => {} }) {
     super();
     if (!clientId || !clientSecret) throw new Error('[ifood] Defina IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET.');
-    Object.assign(this, { clientId, clientSecret, baseUrl, now, fetch: fetchImpl });
+    Object.assign(this, { clientId, clientSecret, baseUrl, now, log, fetch: fetchImpl });
     this.token = null; // { value, renewAt }
     this.renewing = null;
     this.authError = null; // { until, error }
@@ -173,9 +176,15 @@ class IfoodMerchantApi extends IfoodGateway {
 
   // ── Chamadas ───────────────────────────────────────────────
   async send(method, path, { body, headers = {} } = {}) {
+    const started = Date.now();
+    // Só a rota: o corpo e os cabeçalhos levam segredos e dados de clientes
+    const note = (result) => this.log(`${method} ${path} ${result} ${Date.now() - started}ms`);
     try {
-      return await this.fetch(`${this.baseUrl}${path}`, { method, headers: { Accept: 'application/json', ...headers }, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      const res = await this.fetch(`${this.baseUrl}${path}`, { method, headers: { Accept: 'application/json', ...headers }, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      note(res.status);
+      return res;
     } catch (err) {
+      note(`sem resposta (${err.name})`);
       throw new IfoodError('O iFood não respondeu. Tente de novo em instantes.', { cause: err });
     }
   }
@@ -196,7 +205,11 @@ class IfoodMerchantApi extends IfoodGateway {
     const raw = await res.text().catch(() => '');
     let data = null;
     try { data = raw ? JSON.parse(raw) : null; } catch { /* resposta sem JSON */ }
-    if (!res.ok) throw this.failure(res, data);
+    if (json?.cancellationCode) this.log(`  motivo do cancelamento: ${json.cancellationCode}`);
+    if (!res.ok) {
+      this.log(`  recusado: ${[textOf(data?.error?.code) || textOf(data?.code), textOf(data?.error?.message) || textOf(data?.message)].filter(Boolean).join(' ') || 'sem detalhe'}`);
+      throw this.failure(res, data);
+    }
     return data;
   }
 
@@ -256,7 +269,9 @@ class IfoodMerchantApi extends IfoodGateway {
       if (!ids.length) return [];
       raw = await this.poll(ids);
     }
-    const events = list(raw).filter((e) => e?.id).map(mapEvent);
+    const received = list(raw).filter((e) => e?.id);
+    for (const e of received) this.log(`  evento ${e.fullCode || e.code} (${e.code}) id ${e.id} pedido ${e.orderId || '-'} criado ${e.createdAt || '-'}`);
+    const events = received.map(mapEvent);
     // A documentação não garante a loja no evento. Perguntando por uma só, ela é conhecida
     if (ids.length === 1) return events.map((e) => ({ ...e, merchantId: e.merchantId || ids[0] }));
     const known = events.filter((e) => e.merchantId || e.type === 'other');

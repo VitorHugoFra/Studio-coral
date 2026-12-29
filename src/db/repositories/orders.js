@@ -169,15 +169,26 @@ class OrdersRepo extends Repository {
     return row;
   }
 
-  /** Pedidos do iFood sem aceite, com o prazo terminando antes de `limit`, ainda não avisados. Ação sem resposta desde antes de `staleBefore` não conta como aceite. */
-  ifoodToWarn(limit, staleBefore) {
-    return this.where("source = 'ifood' AND status = 'new' AND external->>'confirmBy' < $1 AND external->>'deadlineWarnedAt' IS NULL AND (external->>'pendingAction' IS NULL OR external->'pendingAction'->>'at' < $2)", [limit, staleBefore]);
+  /** Pedidos do iFood sem aceite, com o prazo terminando antes de `limit` (ou o lembrete do agendado antes de `now`), ainda não avisados. Ação sem resposta desde antes de `staleBefore` não conta como aceite. */
+  ifoodToWarn(limit, staleBefore, now) {
+    return this.where("source = 'ifood' AND status = 'new' AND (external->>'confirmBy' < $1 OR external->>'remindAt' < $3) AND external->>'deadlineWarnedAt' IS NULL AND (external->>'pendingAction' IS NULL OR external->'pendingAction'->>'at' < $2)", [limit, staleBefore, now]);
   }
 
-  /** Horários dos pedidos recebidos do iFood de verdade no período (a planilha não pode repetir). */
-  async ifoodTimes(restaurantId, from, to) {
+  /** Pedidos recebidos do iFood de verdade no período: hora e número curto (a planilha não pode repetir). */
+  async ifoodReceived(restaurantId, from, to) {
     if (!isUuid(restaurantId)) return [];
-    return (await this.db.many("SELECT created_at FROM orders WHERE restaurant_id = $1 AND source = 'ifood' AND external->>'simulated' = 'false' AND created_at >= $2 AND created_at < $3", [restaurantId, from, to])).map((r) => new Date(r.created_at).getTime());
+    return (await this.db.many("SELECT created_at, external->>'displayId' AS display_id FROM orders WHERE restaurant_id = $1 AND source = 'ifood' AND external->>'simulated' = 'false' AND created_at >= $2 AND created_at < $3", [restaurantId, from, to])).map((r) => ({ at: new Date(r.created_at).getTime(), displayId: r.display_id }));
+  }
+
+  /** A venda deste pedido já entrou pela planilha do iFood? Mesmo número, em horário próximo ou no dia (planilha sem hora). */
+  async ifoodImported(restaurantId, displayId, { from, to, day }) {
+    if (!isUuid(restaurantId) || !displayId) return false;
+    return !!(await this.db.one("SELECT 1 FROM orders WHERE restaurant_id = $1 AND source = 'import' AND channel ILIKE '%ifood%' AND order_id = ANY($2::text[]) AND (created_at BETWEEN $3 AND $4 OR created_at = $5) LIMIT 1", [restaurantId, [displayId, `#${displayId}`], from, to, day]));
+  }
+
+  /** Pedidos do simulador em andamento, para ele continuar depois de o servidor reiniciar. */
+  activeSimulatedIfood() {
+    return this.where("source = 'ifood' AND status IN ('new', 'preparing', 'dispatched') AND external->>'simulated' = 'true'", []);
   }
 
   /** O restaurante tem pedidos do iFood em andamento? */

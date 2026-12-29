@@ -398,7 +398,8 @@ document.addEventListener('alpine:init', () => {
       es.addEventListener('ifood:deadline', (e) => {
         const o = JSON.parse(e.data);
         this.clock = Date.now(); // fora de Pedidos, o relógio pode estar parado
-        this.toast(`Aceite o pedido ${this.orderLabel(o)} em até ${this.countdown(o.external.confirmBy)} min, ou o iFood cancela.`, 'Prazo acabando');
+        if (!o.reminder) this.toast(`Aceite o pedido ${this.orderLabel(o)} em até ${this.countdown(o.external.confirmBy)} min, ou o iFood cancela.`, 'Prazo acabando');
+        else this.toast(`${this.orderLabel(o)}, agendado para ${fmt.dateTime(o.external.scheduledFor || o.external.confirmBy)}, ainda não foi aceito. Aceite logo para não perder o pedido.`, 'Pedido agendado');
         ding();
       });
       es.addEventListener('ifood:dispute', (e) => {
@@ -408,7 +409,9 @@ document.addEventListener('alpine:init', () => {
         if (this.route.name === 'pedidos') this.softRefresh();
       });
       es.addEventListener('ifood:problem', (e) => {
-        this.toast(JSON.parse(e.data).message, 'iFood');
+        const p = JSON.parse(e.data);
+        this.toast(p.message, 'iFood');
+        if (p.urgent) ding();
         if (this.route.name === 'pedidos') this.softRefresh();
       });
       es.addEventListener('order:update', (e) => {
@@ -852,9 +855,9 @@ document.addEventListener('alpine:init', () => {
     // ── iFood ──────────────────────────────────────────────
     ifoodPayment(x, o) {
       const pending = x.pending ?? (x.prepaid ? 0 : x.total ?? o.value); // pedidos de antes do campo `pending`
-      if (!pending) return 'Pago pelo iFood';
+      if (!pending) return `Pago pelo iFood${x.paidLabel ? ` · ${x.paidLabel}` : ''}`;
       const change = x.changeFor > pending ? ` · troco para ${fmt.money(x.changeFor)}` : '';
-      return `Cobrar ${fmt.money(pending)} · ${x.paymentLabel || 'na entrega'}${change}`;
+      return `Cobrar ${fmt.money(pending)} · ${x.paymentLabel || 'na entrega'}${change}${x.paidLabel ? ` · o resto já foi pago (${x.paidLabel})` : ''}`;
     },
     /** Ação mandada ao iFood, ainda sem resposta. Depois de 2 minutos, dá para tentar de novo. */
     waitingIfood(o) {
@@ -869,6 +872,18 @@ document.addEventListener('alpine:init', () => {
     countdown(until) {
       const s = Math.max(0, Math.round((new Date(until).getTime() - this.clock) / 1000));
       return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    },
+    /** Prazo do aceite: contagem quando está perto; data e hora no pedido agendado para depois. */
+    acceptLimit(o, near = '', far = '') {
+      const until = o.external?.confirmBy;
+      return new Date(until).getTime() - this.clock > 3600000 ? far + fmt.dateTime(until) : near + this.countdown(until);
+    },
+    /** Pedido para mais tarde: a cozinha precisa ver no cartão, para não começar cedo demais. */
+    scheduledText(o) {
+      const at = o.external?.scheduledFor;
+      if (!at || !['new', 'preparing'].includes(o.status)) return '';
+      const today = new Date(at).toDateString() === new Date().toDateString();
+      return `Agendado para ${today ? `hoje, ${fmt.time(at)}` : fmt.dateTime(at)}`;
     },
     needsAccept(o) { return o.source === 'ifood' && o.status === 'new' && !!o.external?.confirmBy && !this.waitingIfood(o); },
     acceptUrgent(o) { return new Date(o.external?.confirmBy).getTime() - this.clock < 180000; },
@@ -890,6 +905,15 @@ document.addEventListener('alpine:init', () => {
         if (this.orderModal?.id === saved.id) this.orderModal = saved;
         await this.loadOrders();
       } catch (err) { this.error(err); }
+    },
+    /** Pedido parado: encerra só aqui. Entregue conta como venda; não entregue, não. */
+    closeStuck(o, to) {
+      const done = to === 'completed';
+      this.confirm(`Encerrar ${this.orderLabel(o)} como ${done ? 'entregue' : 'não entregue'}?`, `${done ? 'O pedido conta como venda.' : 'O pedido não conta como venda.'} Ele sai do quadro, e o iFood não é avisado. Confira antes no aplicativo do iFood. Não dá para desfazer.`, async () => {
+        const saved = await api(`/orders/${o.id}/ifood/close`, { method: 'POST', body: { to } });
+        if (this.orderModal?.id === saved.id) this.orderModal = saved;
+        await this.loadOrders();
+      }, 'Encerrar pedido');
     },
     async simulateDispute(o) {
       try { await api(`/orders/${o.id}/ifood/simulate-dispute`, { method: 'POST' }); this.toast('A negociação de teste chega em alguns segundos.', 'iFood'); } catch (err) { this.error(err); }
@@ -1027,7 +1051,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     openOrderImport() {
-      this.orderImport = { restaurantId: this.scope || this.restaurants[0]?.id || '', channel: 'iFood', text: '', consent: false, preview: null, result: null, loading: false };
+      this.orderImport = { restaurantId: this.scope || this.restaurants[0]?.id || '', channel: 'iFood', text: '', consent: false, includeMissing: false, preview: null, result: null, loading: false };
     },
     get orderImportParsed() {
       return this.orderImport ? parseOrdersText(this.orderImport.text) : { rows: [], columns: [] };
@@ -1043,14 +1067,14 @@ document.addEventListener('alpine:init', () => {
       const m = this.orderImport;
       m.loading = true;
       try {
-        m.preview = await api('/orders/import/preview', { method: 'POST', body: { restaurantId: m.restaurantId, rows: this.orderImportParsed.rows, channel: m.channel } });
+        m.preview = await api('/orders/import/preview', { method: 'POST', body: { restaurantId: m.restaurantId, rows: this.orderImportParsed.rows, channel: m.channel, includeMissing: m.includeMissing } });
       } catch (err) { this.error(err); } finally { m.loading = false; }
     },
     async runOrderImport() {
       const m = this.orderImport;
       m.loading = true;
       try {
-        m.result = await api('/orders/import', { method: 'POST', body: { restaurantId: m.restaurantId, rows: this.orderImportParsed.rows, channel: m.channel, consent: m.consent } });
+        m.result = await api('/orders/import', { method: 'POST', body: { restaurantId: m.restaurantId, rows: this.orderImportParsed.rows, channel: m.channel, consent: m.consent, includeMissing: m.includeMissing } });
         if (this.route.name === 'pedidos') await this.loadOrders();
       } catch (err) { this.error(err); } finally { m.loading = false; }
     },

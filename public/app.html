@@ -269,6 +269,7 @@
                   <article class="order-card" tabindex="0" @click="openOrder(o)" @keydown.enter="openOrder(o)">
                     <div class="row between"><b class="order-num" x-text="orderLabel(o)"></b><span class="tiny muted" :title="fmt.dateTime(o.createdAt)" x-text="fmt.rel(o.createdAt)"></span></div>
                     <div class="order-name" x-text="o.customerName || 'Cliente'"></div>
+                    <div class="order-scheduled" x-show="scheduledText(o)" x-text="scheduledText(o)"></div>
                     <div class="tiny muted" x-show="!scope && !isRestaurant" x-text="o.restaurant"></div>
                     <ul class="order-items">
                       <template x-for="(it, i) in o.items.slice(0, 4)" :key="i"><li><span x-text="`${it.qty}× ${it.name}`"></span><span class="tiny muted" x-show="it.note" x-text="` · ${it.note}`"></span><ul class="order-options" x-show="it.options?.length"><template x-for="(op, k) in it.options || []" :key="k"><li x-text="`+ ${op.qty}× ${op.name}`"></li></template></ul></li></template>
@@ -278,7 +279,7 @@
                     <div class="tiny" :class="o.paymentStatus === 'paid' ? 'paid-text' : 'muted'" x-text="paymentText(o)"></div>
                     <div class="tiny" style="color:var(--brown)" x-show="o.notes" x-text="`Obs.: ${o.notes}`"></div>
                     <div class="tiny" x-show="o.external?.pickupCode && o.status !== 'new'" x-text="`Código de coleta: ${o.external?.pickupCode}`"></div>
-                    <div class="tiny" x-show="needsAccept(o)" :class="acceptUrgent(o) ? 'urgent' : 'muted'" x-text="`Aceite em até ${countdown(o.external?.confirmBy)}`"></div>
+                    <div class="tiny" x-show="needsAccept(o)" :class="acceptUrgent(o) ? 'urgent' : 'muted'" x-text="acceptLimit(o, 'Aceite em até ', 'Aceite até ')"></div>
                     <div class="tiny urgent" x-show="openDispute(o)">Negociação aberta: responda</div>
                     <div class="tiny urgent" x-show="o.external?.error" x-text="o.external?.error"></div>
                     <button class="btn btn-sm btn-dark" x-show="nextStatus(o)" :disabled="waitingIfood(o)" @click.stop="advance(o)" x-text="nextLabel(o)"></button>
@@ -1541,7 +1542,7 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
             <div x-show="orderModal.external?.scheduledFor"><dt>Agendado para</dt><dd x-text="fmt.dateTime(orderModal.external?.scheduledFor)"></dd></div>
             <div x-show="orderModal.external?.deliveredBy"><dt>Quem entrega</dt><dd x-text="orderModal.external?.deliveredBy === 'ifood' ? 'Entregador do iFood' : 'Restaurante'"></dd></div>
             <div x-show="orderModal.external?.pickupCode"><dt>Código de coleta</dt><dd class="num" x-text="orderModal.external?.pickupCode"></dd></div>
-            <div x-show="needsAccept(orderModal)"><dt>Prazo para aceitar</dt><dd class="num" x-text="countdown(orderModal.external?.confirmBy)"></dd></div>
+            <div x-show="needsAccept(orderModal)"><dt>Prazo para aceitar</dt><dd class="num" x-text="acceptLimit(orderModal)"></dd></div>
             <div x-show="waitingIfood(orderModal)"><dt>Aguardando o iFood</dt><dd x-text="orderModal.external?.pendingAction?.to === 'canceled' ? 'Cancelamento pedido' : 'Mudança enviada'"></dd></div>
             <div x-show="orderModal.external?.dispute?.id"><dt>Negociação</dt><dd x-text="disputeText(orderModal)"></dd></div>
             <div x-show="orderModal.external?.error"><dt>iFood</dt><dd style="color:var(--danger)" x-text="orderModal.external?.error"></dd></div>
@@ -1593,6 +1594,16 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
           </div>
         </template>
       </div>
+      <template x-if="!isRestaurant && orderModal.ifoodStuck">
+        <div class="card card-pad awaiting" style="margin:0 24px 16px">
+          <b>Pedido parado</b>
+          <span class="small muted">O desfecho não chegou do iFood. Confira no aplicativo do iFood e encerre aqui. O iFood não é avisado.</span>
+          <div class="row-wrap" style="gap:8px">
+            <button class="btn btn-sm" @click="closeStuck(orderModal, 'completed')">Foi entregue</button>
+            <button class="btn btn-sm" @click="closeStuck(orderModal, 'canceled')">Não foi entregue</button>
+          </div>
+        </div>
+      </template>
       <div class="modal-foot" style="justify-content:space-between">
         <div>
           <template x-if="!['completed','canceled'].includes(orderModal.status)"><button class="btn btn-ghost" style="color:var(--danger)" :disabled="waitingIfood(orderModal) && orderModal.external.pendingAction.to === 'canceled'" @click="cancelOrder(orderModal)">Cancelar pedido</button></template>
@@ -1630,7 +1641,7 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
         <div class="modal-body">
           <div class="grid-3">
             <div class="field"><label>Restaurante</label><select class="select" x-model="orderImport.restaurantId" @change="orderImport.preview = null"><template x-for="r in restaurants" :key="r.id"><option :value="r.id" x-text="r.name" :selected="r.id===orderImport.restaurantId"></option></template></select></div>
-            <div class="field"><label>De onde vem</label><select class="select" x-model="orderImport.channel"><option>iFood</option><option>Caixa</option><option>Outro</option></select></div>
+            <div class="field"><label>De onde vem</label><select class="select" x-model="orderImport.channel" @change="orderImport.preview = null"><option>iFood</option><option>Caixa</option><option>Outro</option></select></div>
             <div class="field"><label>Arquivo CSV</label><input class="input" type="file" accept=".csv,.txt" @change="readOrderImportFile"></div>
           </div>
           <div class="field">
@@ -1659,6 +1670,7 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
               <template x-if="orderImport.preview.sample.length">
                 <table class="table"><tbody><template x-for="s in orderImport.preview.sample" :key="s.orderId"><tr><td class="num" x-text="s.orderId"></td><td x-text="fmt.dateTime(s.createdAt)"></td><td x-text="s.customerName || '—'"></td><td class="num" style="text-align:right" x-text="fmt.money(s.value)"></td></tr></template></tbody></table>
               </template>
+              <label class="check" x-show="orderImport.preview.notReceived"><input type="checkbox" x-model="orderImport.includeMissing" @change="previewOrderImport()" :disabled="orderImport.loading"><span class="small" x-text="`Importar também ${fmt.int(orderImport.preview.notReceived)} ${orderImport.preview.notReceived === 1 ? 'pedido feito' : 'pedidos feitos'} com a integração ligada que o sistema não recebeu. Conferi que faltam em Pedidos; senão, a venda conta duas vezes.`"></span></label>
               <label class="check" x-show="orderImport.preview.newContacts"><input type="checkbox" x-model="orderImport.consent"><span class="small">Confirmo que esses clientes autorizaram receber mensagens do restaurante (LGPD). Sem a confirmação, os contatos novos entram sem autorização.</span></label>
             </div>
           </template>
@@ -1674,7 +1686,7 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
 
       <div class="modal-foot">
         <button class="btn btn-ghost" @click="orderImport=null" x-text="orderImport.result ? 'Fechar' : 'Cancelar'"></button>
-        <template x-if="!orderImport.result && !orderImport.preview"><button class="btn btn-dark" :disabled="!orderImportParsed.rows.length || orderImport.loading" @click="previewOrderImport"><span class="spin" x-show="orderImport.loading"></span> Conferir planilha</button></template>
+        <template x-if="!orderImport.result && !orderImport.preview"><button class="btn btn-dark" :disabled="!orderImportParsed.rows.length || orderImport.loading" @click="orderImport.includeMissing = false; previewOrderImport()"><span class="spin" x-show="orderImport.loading"></span> Conferir planilha</button></template>
         <template x-if="!orderImport.result && orderImport.preview"><button class="btn btn-dark" :disabled="!orderImport.preview.toImport || orderImport.loading" @click="runOrderImport"><span class="spin" x-show="orderImport.loading"></span> <span x-text="`Importar ${fmt.int(orderImport.preview.toImport)} pedidos`"></span></button></template>
       </div>
     </div>

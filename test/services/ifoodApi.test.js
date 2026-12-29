@@ -1,5 +1,9 @@
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { IfoodLog } = require('../../src/ifood/IfoodLog');
 const { IfoodMerchantApi, mapOrder, mapEvent } = require('../../src/ifood/providers/IfoodMerchantApi');
 const { startFakeIfood, apiOrder } = require('../helpers/fakeIfood');
 
@@ -121,6 +125,52 @@ describe('API do iFood: chamadas', () => {
   });
 });
 
+describe('API do iFood: registro das chamadas', () => {
+  it('anota rota, resposta e eventos, sem segredo nem dados do cliente', async () => {
+    const fake = await startFakeIfood({ merchants: [A] });
+    const lines = [];
+    const api = new IfoodMerchantApi({ clientId: fake.clientId, clientSecret: fake.clientSecret, baseUrl: fake.baseUrl, log: (l) => lines.push(l) });
+    const order = apiOrder(A);
+    fake.orders.set(order.id, order);
+    fake.emit(A, order.id, 'PLC');
+    await api.fetchEvents([A]);
+    await api.getOrder({ id: order.id });
+    await api.requestCancellation({ id: order.id }, { code: '503', reason: 'segredo-do-motivo' });
+    fake.fail('/confirm', { status: 409, data: { error: { code: 'Conflict', message: 'já cancelado' } } });
+    await assert.rejects(api.confirm({ id: order.id }));
+    await fake.close();
+    await assert.rejects(api.confirm({ id: order.id }));
+    const all = lines.join('\n');
+    assert.match(all, /POST \/authentication\/v1\.0\/oauth\/token 200 \d+ms/);
+    assert.match(all, new RegExp(`evento PLC \\(PLC\\) id \\S+ pedido ${order.id}`));
+    assert.match(all, /motivo do cancelamento: 503/);
+    assert.match(all, /confirm 409 \d+ms\n {2}recusado: Conflict já cancelado/);
+    assert.match(lines.at(-1), /confirm sem resposta/);
+    assert.ok(![fake.clientSecret, ...fake.tokens, 'Maria', '52998224725', 'Rua A', 'segredo-do-motivo'].some((s) => all.includes(s)));
+  });
+
+  it('arquivo por dia, apaga os de mais de 30 dias e não derruba nada se não conseguir gravar', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ifood-log-'));
+    try {
+      fs.writeFileSync(path.join(dir, '2026-01-01.log'), 'velho');
+      fs.writeFileSync(path.join(dir, 'anotacoes.txt'), 'fica');
+      let now = Date.parse('2026-12-29T23:59:59Z');
+      const log = new IfoodLog({ dir, now: () => now });
+      log.write('um');
+      await log.write('dois\nlinhas');
+      now += 2000;
+      await log.write('três');
+      assert.deepEqual(fs.readdirSync(dir).sort(), ['2026-12-29.log', '2026-12-30.log', 'anotacoes.txt']);
+      assert.equal(fs.readFileSync(path.join(dir, '2026-12-29.log'), 'utf8'), '2026-12-29T23:59:59.000Z um\n2026-12-29T23:59:59.000Z dois linhas\n');
+      const warnings = [];
+      const broken = new IfoodLog({ dir: path.join(dir, 'anotacoes.txt'), logger: { warn: (...a) => warnings.push(a) } });
+      await broken.write('a');
+      await broken.write('b');
+      assert.equal(warnings.length, 1);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
 describe('API do iFood: tradução', () => {
   it('pedido: preço com complementos, descontos por quem paga, cobrança, troco e nada de telefone ou CPF', () => {
     const o = mapOrder(apiOrder(A));
@@ -135,6 +185,12 @@ describe('API do iFood: tradução', () => {
   it('outros tipos: retirada paga e agendada, mesa, e campos desconhecidos ou ausentes não quebram', () => {
     const pickup = mapOrder(apiOrder(A, { orderType: 'TAKEOUT', orderTiming: 'SCHEDULED', delivery: undefined, takeout: { takeoutDateTime: '2027-01-05T20:00:00Z' }, payments: { prepaid: 106, pending: 0, methods: [{ method: 'PIX', prepaid: true, value: 106 }] } }));
     assert.deepEqual([pickup.fulfillment, pickup.address, pickup.pending, pickup.paymentLabel, pickup.scheduledFor], ['pickup', null, 0, 'Pago pelo iFood', '2027-01-05T20:00:00.000Z']);
+    assert.deepEqual([pickup.paidLabel, pickup.preparationStart], ['Pix', null]);
+    // Bandeira do que já foi pago, e o início do preparo só no agendado
+    const card = { prepaid: true, method: 'CREDIT', type: 'ONLINE', value: 100, card: { brand: 'VISA' } };
+    const mixed = mapOrder(apiOrder(A, { preparationStartDateTime: '2027-01-05T19:00:00Z', payments: { prepaid: 100, pending: 6, methods: [card, { method: 'CASH', type: 'OFFLINE', prepaid: false, value: 6 }] } }));
+    assert.deepEqual([mixed.pending, mixed.paymentLabel, mixed.paidLabel, mixed.preparationStart], [6, 'Dinheiro', 'Crédito VISA', null]);
+    assert.equal(mapOrder(apiOrder(A, { orderTiming: 'SCHEDULED', preparationStartDateTime: '2027-01-05T19:00:00Z' })).preparationStart, '2027-01-05T19:00:00.000Z');
     const table = mapOrder(apiOrder(A, { orderType: 'INDOOR', extraInfo: null, indoor: { table: '12' } }));
     assert.deepEqual([table.fulfillment, table.notes], ['onsite', 'Mesa 12']);
     const odd = mapOrder({ id: 'x', orderType: 'DRONE', createdAt: 'nada' });
