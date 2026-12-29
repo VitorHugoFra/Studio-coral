@@ -15,8 +15,9 @@ describe('migrações', () => {
       assert.deepEqual(await migrate(db), []);
       const tables = (await db.many("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name")).map((t) => t.table_name);
       // A etapa 2 (003_pedidos) renomeou conversions para orders; a criação de contas (004_acessos) acrescentou
-      // os links de convite e de nova senha; a etapa 4 (005_indicacoes), os cupons e os links de indicação
-      assert.deepEqual(tables, ['campaigns', 'contacts', 'coupons', 'messages', 'orders', 'password_tokens', 'referral_links', 'restaurants', 'schema_migrations', 'settings', 'users']);
+      // os links de convite e de nova senha; a etapa 4 (005_indicacoes), os cupons e os links de indicação;
+      // o iFood (008_ifood_eventos), a caixa de entrada dos eventos
+      assert.deepEqual(tables, ['campaigns', 'contacts', 'coupons', 'ifood_events', 'messages', 'orders', 'password_tokens', 'referral_links', 'restaurants', 'schema_migrations', 'settings', 'users']);
       assert.deepEqual(await db.one('SELECT id, data FROM settings'), { id: 1, data: {} });
       // Sem estes índices, excluir um contato ou uma mensagem varre a tabela filha inteira
       const indexes = (await db.many("SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname IN ('messages_contact', 'orders_message', 'orders_contact') ORDER BY indexname")).map((i) => i.indexname);

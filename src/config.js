@@ -44,6 +44,14 @@ module.exports = {
     sweepSeconds: Number(env('PAYMENT_SWEEP_SECONDS', 60)),
   },
 
+  // iFood: credenciais do aplicativo centralizado da agência (sem elas, só o simulador funciona) e intervalo da
+  // consulta, em segundos (0 desliga). Vazio: o mínimo do provedor, 30 s no iFood de verdade
+  ifood: {
+    clientId: env('IFOOD_CLIENT_ID', ''),
+    clientSecret: env('IFOOD_CLIENT_SECRET', ''),
+    pollSeconds: env('IFOOD_POLL_SECONDS', '') === '' ? null : Number(process.env.IFOOD_POLL_SECONDS),
+  },
+
   // E-mail dos convites e do "esqueci minha senha" (src/mail). 'none': os links aparecem na tela de acessos
   mail: {
     provider: env('MAIL_PROVIDER', 'none'),

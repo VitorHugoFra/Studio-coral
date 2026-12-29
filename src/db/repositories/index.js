@@ -8,6 +8,7 @@ const { MessagesRepo } = require('./messages');
 const { OrdersRepo } = require('./orders');
 const { ReferralsRepo } = require('./referrals');
 const { CouponsRepo } = require('./coupons');
+const { IfoodEventsRepo } = require('./ifoodEvents');
 
 /**
  * Configurações vistas de dentro de uma transação: leitura da cópia em memória.
@@ -38,6 +39,7 @@ function createRepositories(db, { settings = new SettingsRepo(db) } = {}) {
     orders: new OrdersRepo(db),
     referrals: new ReferralsRepo(db),
     coupons: new CouponsRepo(db),
+    ifoodEvents: new IfoodEventsRepo(db),
     tx(fn) {
       return db.tx((t) => fn(createRepositories(t, { settings: readOnlySettings(settings) })));
     },

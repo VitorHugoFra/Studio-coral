@@ -99,6 +99,7 @@ async function startApp({ seed = false, simulator = FAST_SIMULATOR, legacyJson =
     pgliteDir: 'memory://',
     admin: ADMIN,
     sessionSecret: 'segredo-dos-testes-com-mais-de-32-letras',
+    ifood: { clientId: '', clientSecret: '', pollSeconds: 0 }, // os testes chamam a consulta na hora certa
     simulatorPace: { min: 0, max: 0.005 },
     messaging: {
       ...baseConfig.messaging,

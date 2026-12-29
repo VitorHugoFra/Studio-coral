@@ -248,6 +248,18 @@
             </div>
           </div>
         </template>
+        <template x-if="ifoodProblems.length">
+          <div class="card card-pad awaiting"><template x-for="(p, i) in ifoodProblems" :key="i"><span class="small urgent" x-text="p.message"></span></template></div>
+        </template>
+        <template x-if="disputes.length">
+          <div class="card card-pad awaiting">
+            <b x-text="disputes.length === 1 ? '1 negociação do iFood esperando resposta' : `${disputes.length} negociações do iFood esperando resposta`"></b>
+            <span class="small muted">Sem resposta no prazo, o iFood decide sozinho.</span>
+            <div class="row-wrap" style="gap:6px">
+              <template x-for="o in disputes" :key="o.id"><button class="chip chip-toggle" @click="openOrder(o)" x-text="`${orderLabel(o)} · ${o.customerName || 'Cliente'} ${o.external.dispute.expiresAt ? ` · ${countdown(o.external.dispute.expiresAt)}` : ''}`"></button></template>
+            </div>
+          </div>
+        </template>
         <div class="board">
           <template x-for="col in boardColumns" :key="col.status">
             <div class="board-col" :class="col.status">
@@ -259,13 +271,18 @@
                     <div class="order-name" x-text="o.customerName || 'Cliente'"></div>
                     <div class="tiny muted" x-show="!scope && !isRestaurant" x-text="o.restaurant"></div>
                     <ul class="order-items">
-                      <template x-for="(it, i) in o.items.slice(0, 4)" :key="i"><li><span x-text="`${it.qty}× ${it.name}`"></span><span class="tiny muted" x-show="it.note" x-text="` · ${it.note}`"></span></li></template>
+                      <template x-for="(it, i) in o.items.slice(0, 4)" :key="i"><li><span x-text="`${it.qty}× ${it.name}`"></span><span class="tiny muted" x-show="it.note" x-text="` · ${it.note}`"></span><ul class="order-options" x-show="it.options?.length"><template x-for="(op, k) in it.options || []" :key="k"><li x-text="`+ ${op.qty}× ${op.name}`"></li></template></ul></li></template>
                       <li class="muted" x-show="o.items.length > 4" x-text="`+ ${o.items.length - 4} itens`"></li>
                     </ul>
                     <div class="row between" style="gap:8px"><span class="chip" x-text="fulfillmentText(o)"></span><b x-text="fmt.money(o.value)"></b></div>
                     <div class="tiny" :class="o.paymentStatus === 'paid' ? 'paid-text' : 'muted'" x-text="paymentText(o)"></div>
                     <div class="tiny" style="color:var(--brown)" x-show="o.notes" x-text="`Obs.: ${o.notes}`"></div>
-                    <button class="btn btn-sm btn-dark" @click.stop="advance(o)" x-text="nextLabel(o)"></button>
+                    <div class="tiny" x-show="o.external?.pickupCode && o.status !== 'new'" x-text="`Código de coleta: ${o.external?.pickupCode}`"></div>
+                    <div class="tiny" x-show="needsAccept(o)" :class="acceptUrgent(o) ? 'urgent' : 'muted'" x-text="`Aceite em até ${countdown(o.external?.confirmBy)}`"></div>
+                    <div class="tiny urgent" x-show="openDispute(o)">Negociação aberta: responda</div>
+                    <div class="tiny urgent" x-show="o.external?.error" x-text="o.external?.error"></div>
+                    <button class="btn btn-sm btn-dark" x-show="nextStatus(o)" :disabled="waitingIfood(o)" @click.stop="advance(o)" x-text="nextLabel(o)"></button>
+                    <div class="tiny muted" x-show="!nextStatus(o)" x-text="waitingIfood(o) ? 'Aguardando o iFood…' : 'O iFood conclui este pedido'"></div>
                   </article>
                 </template>
                 <div class="board-empty" x-show="!col.orders.length" x-text="col.empty"></div>
@@ -299,7 +316,7 @@
                   <tr @click="openOrder(o)" style="cursor:pointer">
                     <td><b x-text="orderLabel(o)"></b><div class="tiny muted" x-text="fmt.dateTime(o.createdAt)"></div></td>
                     <td><span x-text="o.customerName || '—'"></span><div class="tiny muted" x-show="!scope && !isRestaurant" x-text="o.restaurant"></div></td>
-                    <td class="hide-sm small"><span x-text="ORDER_SOURCE[o.source] || o.source"></span><span class="muted" x-show="o.channel" x-text="` · ${o.channel}`"></span></td>
+                    <td class="hide-sm small"><span x-text="ORDER_SOURCE[o.source] || o.source"></span><span class="muted" x-show="o.channel && o.source !== 'ifood'" x-text="` · ${o.channel}`"></span></td>
                     <td class="hide-sm small" x-text="fulfillmentText(o) || '—'"></td>
                     <td><span class="status" :class="ORDER_CLASS[o.status]" x-text="orderStatusLabel(o)"></span></td>
                     <td class="num" style="text-align:right" x-text="fmt.money(o.value)"></td>
@@ -545,7 +562,7 @@
                   <template x-for="o in contactProfile.orders" :key="o.id">
                     <tr @click="openOrder(o)" style="cursor:pointer">
                       <td><b x-text="orderLabel(o)"></b><div class="tiny muted" x-text="fmt.dateTime(o.createdAt)"></div></td>
-                      <td class="hide-sm small"><span x-text="ORDER_SOURCE[o.source] || o.source"></span><span class="muted" x-show="o.channel" x-text="` · ${o.channel}`"></span></td>
+                      <td class="hide-sm small"><span x-text="ORDER_SOURCE[o.source] || o.source"></span><span class="muted" x-show="o.channel && o.source !== 'ifood'" x-text="` · ${o.channel}`"></span></td>
                       <td><span class="status" :class="ORDER_CLASS[o.status]" x-text="orderStatusLabel(o)"></span></td>
                       <td class="num" style="text-align:right" x-text="fmt.money(o.value)"></td>
                     </tr>
@@ -1190,6 +1207,7 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
           <button :class="{ on: restaurantTab==='cardapio' }" @click="restaurantTab='cardapio'" x-text="`Cardápio (${restaurantModal.menu.length})`"></button>
           <button :class="{ on: restaurantTab==='indicacao' }" @click="restaurantTab='indicacao'">Indicação</button>
           <button :class="{ on: restaurantTab==='pagamento' }" @click="restaurantTab='pagamento'">Pagamento</button>
+          <button :class="{ on: restaurantTab==='ifood' }" @click="restaurantTab='ifood'">iFood</button>
           <button :class="{ on: restaurantTab==='acesso' }" @click="restaurantTab='acesso'" x-show="restaurantModal.id">Acesso do restaurante</button>
         </div>
         <div x-show="restaurantTab==='diagnostico'" class="stack">
@@ -1281,6 +1299,20 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
             </div>
           </template>
           <template x-if="restaurantModal.id"><button type="button" class="btn" style="justify-self:start" :disabled="paymentTesting" @click="testPayment"><span class="spin" x-show="paymentTesting"></span> Testar conexão (salve antes)</button></template>
+        </div>
+        <div x-show="restaurantTab==='ifood'" class="stack">
+          <label class="check"><input type="checkbox" x-model="restaurantModal.ifood.enabled"> Receber os pedidos do iFood no quadro</label>
+          <div class="grid-2">
+            <div class="field"><label>Ligação</label><select class="select" x-model="restaurantModal.ifood.provider"><option value="simulated">Simulador</option><option value="api" :disabled="!meta.ifoodApi && restaurantModal.ifood.provider !== 'api'">iFood de verdade</option></select></div>
+            <div class="field" x-show="restaurantModal.ifood.provider==='api'"><label>Id da loja no iFood</label><input class="input mono" x-model.trim="restaurantModal.ifood.merchantId" maxlength="60" placeholder="00000000-0000-0000-0000-000000000000"></div>
+          </div>
+          <p class="small urgent" style="margin:0" x-show="!meta.ifoodApi && restaurantModal.ifood.enabled && restaurantModal.ifood.provider==='api'">Os pedidos não estão chegando: o servidor está sem as credenciais do iFood.</p>
+          <p class="small muted" style="margin:0" x-show="!meta.ifoodApi">Para usar o iFood de verdade, cadastre as credenciais do aplicativo no servidor (<span class="mono">IFOOD_CLIENT_ID</span> e <span class="mono">IFOOD_CLIENT_SECRET</span>).</p>
+          <p class="small muted" style="margin:0" x-show="restaurantModal.ifood.provider!=='api'"><b>Simulação:</b> nada sai do servidor. Os pedidos de teste entram nos relatórios como vendas; use só em restaurantes de demonstração.</p>
+          <p class="small muted" style="margin:0" x-show="restaurantModal.ifood.provider==='api'"><b>Atenção:</b> ligar deixa a loja online no iFood, e desligar para de receber os pedidos, inclusive os em andamento. Combine com o restaurante antes. A loja precisa ter autorizado o aplicativo.</p>
+          <p class="small muted" style="margin:0">Aceite cada pedido em até 8 minutos, ou o iFood cancela. O quadro só muda quando o iFood responde, e quem conclui o pedido é ele. Os clientes desses pedidos não entram em Contatos nem recebem campanhas.</p>
+          <template x-if="restaurantModal.id && restaurantModal.ifood.provider==='api'"><button type="button" class="btn" style="justify-self:start" :disabled="ifoodTesting" @click="testIfood"><span class="spin" x-show="ifoodTesting"></span> Testar conexão (salve antes)</button></template>
+          <template x-if="restaurantModal.id && restaurantModal.ifood.provider!=='api'"><button type="button" class="btn" style="justify-self:start" :disabled="ifoodTesting" @click="simulateIfood"><span class="spin" x-show="ifoodTesting"></span> Receber pedido de teste (salve antes)</button></template>
         </div>
         <div x-show="restaurantTab==='acesso'" class="stack">
           <label class="check"><input type="checkbox" :checked="restaurantModal.requireApproval !== false" @change="restaurantModal.requireApproval = $event.target.checked"> Campanhas só são enviadas depois de aprovadas pelo restaurante</label>
@@ -1492,10 +1524,10 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
       <div class="modal-body order-detail">
         <div class="row-wrap" style="gap:8px">
           <span class="status" :class="ORDER_CLASS[orderModal.status]" x-text="orderStatusLabel(orderModal)"></span>
-          <span class="chip" x-text="ORDER_SOURCE[orderModal.source] + (orderModal.channel ? ` · ${orderModal.channel}` : '')"></span>
+          <span class="chip" x-text="ORDER_SOURCE[orderModal.source] + (orderModal.channel && orderModal.source !== 'ifood' ? ` · ${orderModal.channel}` : '')"></span>
           <template x-if="orderModal.fulfillment"><span class="chip" :class="{ 'chip-paid': orderModal.paymentStatus === 'paid' }" x-text="paymentText(orderModal)"></span></template>
-          <span class="chip" x-show="orderModal.fulfillment" x-text="orderModal.fulfillment === 'pickup' ? 'Retirada no balcão' : 'Entrega'"></span>
-          <span class="chip" x-show="orderModal.orderId && !orderModal.number" x-text="`Nº externo ${orderModal.orderId}`"></span>
+          <span class="chip" x-show="orderModal.fulfillment" x-text="{ pickup: 'Retirada no balcão', onsite: 'Consumo no local' }[orderModal.fulfillment] || 'Entrega'"></span>
+          <span class="chip" x-show="orderModal.orderId && !orderModal.number && orderModal.source !== 'ifood'" x-text="`Nº externo ${orderModal.orderId}`"></span>
         </div>
 
         <div class="grid-2">
@@ -1506,28 +1538,48 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
             <div x-show="orderModal.address"><dt>Endereço</dt><dd x-text="addressText(orderModal.address)"></dd></div>
             <div x-show="!orderModal.address && orderModal.neighborhood"><dt>Bairro</dt><dd x-text="orderModal.neighborhood"></dd></div>
             <div x-show="orderModal.notes"><dt>Observações</dt><dd x-text="orderModal.notes"></dd></div>
+            <div x-show="orderModal.external?.scheduledFor"><dt>Agendado para</dt><dd x-text="fmt.dateTime(orderModal.external?.scheduledFor)"></dd></div>
+            <div x-show="orderModal.external?.deliveredBy"><dt>Quem entrega</dt><dd x-text="orderModal.external?.deliveredBy === 'ifood' ? 'Entregador do iFood' : 'Restaurante'"></dd></div>
+            <div x-show="orderModal.external?.pickupCode"><dt>Código de coleta</dt><dd class="num" x-text="orderModal.external?.pickupCode"></dd></div>
+            <div x-show="needsAccept(orderModal)"><dt>Prazo para aceitar</dt><dd class="num" x-text="countdown(orderModal.external?.confirmBy)"></dd></div>
+            <div x-show="waitingIfood(orderModal)"><dt>Aguardando o iFood</dt><dd x-text="orderModal.external?.pendingAction?.to === 'canceled' ? 'Cancelamento pedido' : 'Mudança enviada'"></dd></div>
+            <div x-show="orderModal.external?.dispute?.id"><dt>Negociação</dt><dd x-text="disputeText(orderModal)"></dd></div>
+            <div x-show="orderModal.external?.error"><dt>iFood</dt><dd style="color:var(--danger)" x-text="orderModal.external?.error"></dd></div>
             <div x-show="orderModal.paymentError"><dt>Pagamento</dt><dd style="color:var(--danger)" x-text="orderModal.paymentError"></dd></div>
           </dl>
           <div>
             <table class="table order-lines">
               <tbody>
                 <template x-for="(it, i) in orderModal.items" :key="i">
-                  <tr><td><span x-text="`${it.qty}× ${it.name}`"></span><div class="tiny muted" x-show="it.note" x-text="`Obs.: ${it.note}`"></div></td><td class="num" style="text-align:right" x-text="it.price === null || it.price === undefined ? '' : fmt.money(it.qty * it.price)"></td></tr>
+                  <tr><td><span x-text="`${it.qty}× ${it.name}`"></span><div class="tiny muted" x-show="it.note" x-text="`Obs.: ${it.note}`"></div><ul class="order-options" x-show="it.options?.length"><template x-for="(op, k) in it.options || []" :key="k"><li x-text="`+ ${op.qty}× ${op.name}`"></li></template></ul></td><td class="num" style="text-align:right" x-text="it.price === null || it.price === undefined ? '' : fmt.money(it.qty * it.price)"></td></tr>
                 </template>
-                <tr x-show="orderModal.discount"><td x-text="orderModal.coupon ? `Cupom ${orderModal.coupon}` : 'Desconto'"></td><td class="num" style="text-align:right" x-text="'− ' + fmt.money(orderModal.discount)"></td></tr>
-                <tr><td><b>Total</b></td><td class="num" style="text-align:right"><b x-text="fmt.money(orderModal.value)"></b></td></tr>
+                <tr x-show="orderModal.discount"><td x-text="orderModal.coupon ? `Cupom ${orderModal.coupon}` : orderModal.source === 'ifood' ? 'Desconto da loja' : 'Desconto'"></td><td class="num" style="text-align:right" x-text="'− ' + fmt.money(orderModal.discount)"></td></tr>
+                <tr><td><b x-text="orderModal.source === 'ifood' ? 'Venda da loja' : 'Total'"></b></td><td class="num" style="text-align:right"><b x-text="fmt.money(orderModal.value)"></b></td></tr>
+                <tr x-show="discountByIfood(orderModal)"><td class="small muted">Desconto pago pelo iFood</td><td class="num small muted" style="text-align:right" x-text="'− ' + fmt.money(discountByIfood(orderModal))"></td></tr>
+                <tr x-show="otherDiscounts(orderModal)"><td class="small muted">Outros descontos (entrega e outros)</td><td class="num small muted" style="text-align:right" x-text="'− ' + fmt.money(otherDiscounts(orderModal))"></td></tr>
+                <tr x-show="orderModal.external?.deliveryFee || orderModal.external?.additionalFees"><td class="small muted">Entrega e taxas</td><td class="num small muted" style="text-align:right" x-text="fmt.money((orderModal.external?.deliveryFee || 0) + (orderModal.external?.additionalFees || 0))"></td></tr>
+                <tr x-show="orderModal.source === 'ifood'"><td class="small muted">O cliente paga</td><td class="num small muted" style="text-align:right" x-text="fmt.money(orderModal.external?.total)"></td></tr>
               </tbody>
             </table>
             <template x-if="!orderModal.items?.length"><p class="small muted">Sem itens detalhados.</p></template>
           </div>
         </div>
 
+        <template x-if="openDispute(orderModal)">
+          <div class="card card-pad stack awaiting" style="gap:8px">
+            <b x-text="orderModal.external?.dispute?.expiresAt ? `Negociação: responda em ${countdown(orderModal.external.dispute.expiresAt)}` : 'Negociação: responda logo'"></b>
+            <span class="small" x-text="orderModal.external?.dispute?.message"></span>
+            <div class="field"><label>Motivo, se recusar</label><input class="input" x-model="disputeReason" maxlength="250" placeholder="Ex.: o pedido já saiu para entrega"></div>
+            <div class="row-wrap" style="gap:8px"><button class="btn btn-sm btn-dark" @click="answerDispute(orderModal, true)">Aceitar</button><button class="btn btn-sm" @click="answerDispute(orderModal, false)">Recusar</button></div>
+          </div>
+        </template>
+
         <template x-if="orderModal.statusLog?.length">
           <div>
             <div class="label-up" style="margin-bottom:6px">Histórico</div>
             <ol class="status-log">
               <template x-for="(e, i) in orderModal.statusLog" :key="i">
-                <li><span class="status" :class="ORDER_CLASS[e.status]" x-text="e.status === 'dispatched' && orderModal.fulfillment === 'pickup' ? 'Pronto para retirar' : ORDER_STATUS[e.status]"></span><span class="small muted" x-text="[fmt.dateTime(e.at), e.by || (e.status === 'new' ? 'pelo site' : '')].filter(Boolean).join(' · ')"></span></li>
+                <li><span class="status" :class="ORDER_CLASS[e.status]" x-text="logLabel(orderModal, e.status)"></span><span class="small muted" x-text="[fmt.dateTime(e.at), e.by || (e.status === 'new' ? 'pelo site' : ''), orderModal.source === 'ifood' ? e.note : ''].filter(Boolean).join(' · ')"></span></li>
               </template>
             </ol>
           </div>
@@ -1543,13 +1595,28 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
       </div>
       <div class="modal-foot" style="justify-content:space-between">
         <div>
-          <template x-if="!['completed','canceled'].includes(orderModal.status)"><button class="btn btn-ghost" style="color:var(--danger)" @click="cancelOrder(orderModal)">Cancelar pedido</button></template>
+          <template x-if="!['completed','canceled'].includes(orderModal.status)"><button class="btn btn-ghost" style="color:var(--danger)" :disabled="waitingIfood(orderModal) && orderModal.external.pendingAction.to === 'canceled'" @click="cancelOrder(orderModal)">Cancelar pedido</button></template>
+          <template x-if="!isRestaurant && orderModal.external?.simulated && !openDispute(orderModal) && !['completed','canceled'].includes(orderModal.status)"><button class="btn btn-ghost" @click="simulateDispute(orderModal)">Simular negociação</button></template>
         </div>
         <div class="row-wrap" style="gap:8px">
           <button class="btn btn-ghost" @click="orderModal=null">Fechar</button>
-          <template x-if="nextStatus(orderModal)"><button class="btn btn-dark" @click="advance(orderModal)" x-text="nextLabel(orderModal)"></button></template>
+          <template x-if="nextStatus(orderModal)"><button class="btn btn-dark" :disabled="waitingIfood(orderModal)" @click="advance(orderModal)" x-text="nextLabel(orderModal)"></button></template>
         </div>
       </div>
+    </div>
+  </div>
+</template>
+
+<template x-if="cancelBox">
+  <div class="overlay" style="z-index:70" @keydown.escape.window="cancelBox=null" @click.self="cancelBox=null">
+    <div class="modal" style="width:min(460px,100%)" role="alertdialog" aria-modal="true" aria-labelledby="cancel-title">
+      <div class="modal-head"><h2 id="cancel-title" style="font-size:19px" x-text="`Cancelar o pedido ${orderLabel(cancelBox.order)}?`"></h2></div>
+      <div class="modal-body stack">
+        <p style="margin:0" class="muted">O iFood recebe o pedido de cancelamento e pode negar. Não dá para desfazer.</p>
+        <span class="small muted" x-show="!cancelBox.reasons"><span class="spin"></span> Buscando os motivos…</span>
+        <template x-for="r in cancelBox.reasons || []" :key="r.code"><label class="check"><input type="radio" name="cancel-reason" :value="r.code" x-model="cancelBox.code"> <span x-text="r.description"></span></label></template>
+      </div>
+      <div class="modal-foot"><button class="btn btn-ghost" @click="cancelBox=null">Voltar</button><button class="btn btn-dark" :disabled="!cancelBox.code || cancelBox.busy" @click="confirmIfoodCancel">Pedir cancelamento</button></div>
     </div>
   </div>
 </template>
