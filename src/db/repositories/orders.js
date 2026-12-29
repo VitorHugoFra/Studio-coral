@@ -164,9 +164,9 @@ class OrdersRepo extends Repository {
     return row;
   }
 
-  /** Pedidos do iFood sem aceite, com o prazo terminando antes de `limit`, ainda não avisados. Ação sem resposta desde antes de `staleBefore` não conta como aceite. */
-  ifoodToWarn(limit, staleBefore) {
-    return this.where("source = 'ifood' AND status = 'new' AND external->>'confirmBy' < $1 AND external->>'deadlineWarnedAt' IS NULL AND (external->>'pendingAction' IS NULL OR external->'pendingAction'->>'at' < $2)", [limit, staleBefore]);
+  /** Pedidos do iFood sem aceite, com o prazo terminando antes de `limit` (ou o lembrete do agendado antes de `now`), ainda não avisados. Ação sem resposta desde antes de `staleBefore` não conta como aceite. */
+  ifoodToWarn(limit, staleBefore, now) {
+    return this.where("source = 'ifood' AND status = 'new' AND (external->>'confirmBy' < $1 OR external->>'remindAt' < $3) AND external->>'deadlineWarnedAt' IS NULL AND (external->>'pendingAction' IS NULL OR external->'pendingAction'->>'at' < $2)", [limit, staleBefore, now]);
   }
 
   /** Horários dos pedidos recebidos do iFood de verdade no período (a planilha não pode repetir). */

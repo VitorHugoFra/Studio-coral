@@ -302,6 +302,10 @@ class IfoodService {
     // Só reduz a venda o que a loja paga nos itens; o que o iFood paga, a loja recebe
     const discount = Math.min(money(discounts.filter((d) => d.sponsor === 'merchant' && d.target === 'order').reduce((s, d) => s + d.value, 0)), subtotal);
     const at = o.createdAt || event.createdAt || new Date().toISOString();
+    // No agendado, os 8 minutos contam do início do preparo. Como essa regra ainda não foi vista na prática, o
+    // painel também lembra de aceitar pouco depois de o pedido chegar
+    const placed = new Date(at).getTime();
+    const confirmFrom = Math.max(placed, new Date(o.preparationStart || 0).getTime() || 0);
     const created = await this.repos.orders.createUnique({
       restaurantId,
       orderId: PREFIX + o.id,
@@ -333,8 +337,10 @@ class IfoodService {
         pending: money(o.pending),
         changeFor: o.changeFor ? money(o.changeFor) : null,
         paymentLabel: text(o.paymentLabel, 60) || null,
+        paidLabel: text(o.paidLabel, 60) || null,
         scheduledFor: o.scheduledFor || null,
-        confirmBy: iso(new Date(at).getTime() + CONFIRM_LIMIT_MS),
+        confirmBy: iso(confirmFrom + CONFIRM_LIMIT_MS),
+        remindAt: confirmFrom > placed ? iso(placed + CONFIRM_LIMIT_MS - WARN_BEFORE_MS) : null,
       },
     });
     if (!created) return this.repos.orders.findByOrderId(restaurantId, PREFIX + o.id);
@@ -342,11 +348,13 @@ class IfoodService {
     return created;
   }
 
-  /** Pedido perto de ser cancelado por falta de aceite: um aviso só, em qualquer tela do painel. */
+  /** Pedido perto de ser cancelado por falta de aceite: um aviso só, em qualquer tela do painel (o agendado tem também um lembrete). */
   async warnDeadlines(now = Date.now()) {
-    for (const order of await this.repos.orders.ifoodToWarn(iso(now + WARN_BEFORE_MS), iso(now - ANSWER_WAIT_MS))) {
-      await this.repos.orders.mergeExternal(order, { deadlineWarnedAt: iso(now) });
-      if (new Date(order.external.confirmBy).getTime() > now) this.events.publish('ifood:deadline', order);
+    for (const order of await this.repos.orders.ifoodToWarn(iso(now + WARN_BEFORE_MS), iso(now - ANSWER_WAIT_MS), iso(now))) {
+      const confirmBy = new Date(order.external.confirmBy).getTime();
+      const reminder = confirmBy >= now + WARN_BEFORE_MS;
+      await this.repos.orders.mergeExternal(order, reminder ? { remindAt: null } : { deadlineWarnedAt: iso(now) });
+      if (confirmBy > now) this.events.publish('ifood:deadline', { ...order, reminder });
     }
   }
 

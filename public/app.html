@@ -278,7 +278,7 @@
                     <div class="tiny" :class="o.paymentStatus === 'paid' ? 'paid-text' : 'muted'" x-text="paymentText(o)"></div>
                     <div class="tiny" style="color:var(--brown)" x-show="o.notes" x-text="`Obs.: ${o.notes}`"></div>
                     <div class="tiny" x-show="o.external?.pickupCode && o.status !== 'new'" x-text="`Código de coleta: ${o.external?.pickupCode}`"></div>
-                    <div class="tiny" x-show="needsAccept(o)" :class="acceptUrgent(o) ? 'urgent' : 'muted'" x-text="`Aceite em até ${countdown(o.external?.confirmBy)}`"></div>
+                    <div class="tiny" x-show="needsAccept(o)" :class="acceptUrgent(o) ? 'urgent' : 'muted'" x-text="acceptLimit(o, 'Aceite em até ', 'Aceite até ')"></div>
                     <div class="tiny urgent" x-show="openDispute(o)">Negociação aberta: responda</div>
                     <div class="tiny urgent" x-show="o.external?.error" x-text="o.external?.error"></div>
                     <button class="btn btn-sm btn-dark" x-show="nextStatus(o)" :disabled="waitingIfood(o)" @click.stop="advance(o)" x-text="nextLabel(o)"></button>
@@ -1541,7 +1541,7 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
             <div x-show="orderModal.external?.scheduledFor"><dt>Agendado para</dt><dd x-text="fmt.dateTime(orderModal.external?.scheduledFor)"></dd></div>
             <div x-show="orderModal.external?.deliveredBy"><dt>Quem entrega</dt><dd x-text="orderModal.external?.deliveredBy === 'ifood' ? 'Entregador do iFood' : 'Restaurante'"></dd></div>
             <div x-show="orderModal.external?.pickupCode"><dt>Código de coleta</dt><dd class="num" x-text="orderModal.external?.pickupCode"></dd></div>
-            <div x-show="needsAccept(orderModal)"><dt>Prazo para aceitar</dt><dd class="num" x-text="countdown(orderModal.external?.confirmBy)"></dd></div>
+            <div x-show="needsAccept(orderModal)"><dt>Prazo para aceitar</dt><dd class="num" x-text="acceptLimit(orderModal)"></dd></div>
             <div x-show="waitingIfood(orderModal)"><dt>Aguardando o iFood</dt><dd x-text="orderModal.external?.pendingAction?.to === 'canceled' ? 'Cancelamento pedido' : 'Mudança enviada'"></dd></div>
             <div x-show="orderModal.external?.dispute?.id"><dt>Negociação</dt><dd x-text="disputeText(orderModal)"></dd></div>
             <div x-show="orderModal.external?.error"><dt>iFood</dt><dd style="color:var(--danger)" x-text="orderModal.external?.error"></dd></div>

@@ -398,7 +398,8 @@ document.addEventListener('alpine:init', () => {
       es.addEventListener('ifood:deadline', (e) => {
         const o = JSON.parse(e.data);
         this.clock = Date.now(); // fora de Pedidos, o relógio pode estar parado
-        this.toast(`Aceite o pedido ${this.orderLabel(o)} em até ${this.countdown(o.external.confirmBy)} min, ou o iFood cancela.`, 'Prazo acabando');
+        if (!o.reminder) this.toast(`Aceite o pedido ${this.orderLabel(o)} em até ${this.countdown(o.external.confirmBy)} min, ou o iFood cancela.`, 'Prazo acabando');
+        else this.toast(`${this.orderLabel(o)}, agendado para ${fmt.dateTime(o.external.scheduledFor || o.external.confirmBy)}, ainda não foi aceito. Aceite logo para não perder o pedido.`, 'Pedido agendado');
         ding();
       });
       es.addEventListener('ifood:dispute', (e) => {
@@ -852,9 +853,9 @@ document.addEventListener('alpine:init', () => {
     // ── iFood ──────────────────────────────────────────────
     ifoodPayment(x, o) {
       const pending = x.pending ?? (x.prepaid ? 0 : x.total ?? o.value); // pedidos de antes do campo `pending`
-      if (!pending) return 'Pago pelo iFood';
+      if (!pending) return `Pago pelo iFood${x.paidLabel ? ` · ${x.paidLabel}` : ''}`;
       const change = x.changeFor > pending ? ` · troco para ${fmt.money(x.changeFor)}` : '';
-      return `Cobrar ${fmt.money(pending)} · ${x.paymentLabel || 'na entrega'}${change}`;
+      return `Cobrar ${fmt.money(pending)} · ${x.paymentLabel || 'na entrega'}${change}${x.paidLabel ? ` · o resto já foi pago (${x.paidLabel})` : ''}`;
     },
     /** Ação mandada ao iFood, ainda sem resposta. Depois de 2 minutos, dá para tentar de novo. */
     waitingIfood(o) {
@@ -869,6 +870,11 @@ document.addEventListener('alpine:init', () => {
     countdown(until) {
       const s = Math.max(0, Math.round((new Date(until).getTime() - this.clock) / 1000));
       return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    },
+    /** Prazo do aceite: contagem quando está perto; data e hora no pedido agendado para depois. */
+    acceptLimit(o, near = '', far = '') {
+      const until = o.external?.confirmBy;
+      return new Date(until).getTime() - this.clock > 3600000 ? far + fmt.dateTime(until) : near + this.countdown(until);
     },
     needsAccept(o) { return o.source === 'ifood' && o.status === 'new' && !!o.external?.confirmBy && !this.waitingIfood(o); },
     acceptUrgent(o) { return new Date(o.external?.confirmBy).getTime() - this.clock < 180000; },

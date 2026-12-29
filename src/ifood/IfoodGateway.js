@@ -43,7 +43,9 @@ class IfoodGateway {
    *   items: { name, qty, price, note, options: { name, qty }[] }[],   price: por unidade, já com os complementos
    *   discounts: { value, sponsor: 'merchant'|'ifood'|'other', target: 'order'|'delivery', description }[],
    *   subtotal, deliveryFee, additionalFees, total,
-   *   pending: number (a cobrar do cliente), changeFor: number|null, paymentLabel: string, scheduledFor: string|null }>}
+   *   pending: number (a cobrar do cliente), changeFor: number|null, paymentLabel: string,
+   *   paidLabel: string|null (como foi pago o que já está pago), scheduledFor: string|null,
+   *   preparationStart: string|null (só no agendado: quando o preparo deve começar) }>}
    */
   async getOrder(ref) { throw new Error('getOrder() não implementado'); }
 

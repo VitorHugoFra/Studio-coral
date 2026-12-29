@@ -170,6 +170,25 @@ describe('iFood simulado: eventos, status, prazo, cancelamento, negociação, co
     assert.match(lost.statusLog.at(-1).note, /8 minutos/);
   });
 
+  it('agendado: o prazo conta do início do preparo, com um lembrete logo depois de chegar', async () => {
+    const placed = Date.now();
+    const preparationStart = new Date(placed + 180 * MIN).toISOString();
+    const order = await receive({ preparationStart, scheduledFor: new Date(placed + 220 * MIN).toISOString() });
+    assert.equal(new Date(order.external.confirmBy) - new Date(preparationStart), 8 * MIN);
+    const at = new Date(order.createdAt).getTime();
+    const sent = () => published.filter(([type, o]) => type === 'ifood:deadline' && o.id === order.id).map(([, o]) => o.reminder);
+    await ifood.warnDeadlines(at + 4 * MIN);
+    assert.deepEqual(sent(), []);
+    await ifood.warnDeadlines(at + 5.5 * MIN);
+    await ifood.warnDeadlines(at + 6 * MIN);
+    assert.deepEqual(sent(), [true], 'um lembrete só');
+    await ifood.warnDeadlines(new Date(order.external.confirmBy).getTime() - 2 * MIN);
+    await ifood.warnDeadlines(new Date(order.external.confirmBy).getTime() - MIN);
+    assert.deepEqual(sent(), [true, false], 'e o aviso do prazo');
+    await accept(order);
+    assert.equal((await fresh(order)).status, 'preparing');
+  });
+
   it('cancelar: exige um motivo do iFood; aceito cancela pelo evento; negado mostra o motivo', async () => {
     const accepted = await receive();
     const reasons = (await ctx.agency.get(`/api/orders/${accepted.id}/cancellation-reasons`)).data;

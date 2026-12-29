@@ -24,7 +24,7 @@ Os pedidos do iFood entram sozinhos no quadro do restaurante, junto com os do si
 | **Contatos** | O pedido **não cria nem liga contato**, e telefone e CPF não são guardados | Os termos da API proíbem usar os dados para outra finalidade; assim, eles não chegam às campanhas nem aos filtros de público |
 | Valor | `value` = itens − desconto pago pela **loja** nos itens. Desconto do iFood, taxas, total e valor a cobrar ficam em `external` | O que o iFood subsidia, a loja recebe; a nota fiscal vai precisar da separação |
 | Status | A ação vai ao iFood e o pedido fica "aguardando" (`external.pendingAction`); quem muda o status é o evento. Uma ação por vez; sem resposta em 2 min, dá para tentar de novo | O `202` do iFood não confirma nada |
-| Prazo | 8 min para aceitar, com contagem no cartão e aviso sonoro faltando 3 | Depois disso, o iFood cancela |
+| Prazo | 8 min para aceitar, com contagem no cartão e aviso sonoro faltando 3. No agendado, contam do início do preparo, com um lembrete 5 min depois do pedido | Depois disso, o iFood cancela |
 | Concluir | Só pelo evento; o iFood ainda pode cancelar um concluído | Não existe chamada para concluir |
 | Cancelar | A pessoa escolhe um motivo da lista do iFood; o pedido só é cancelado pelo evento, e a negativa aparece no detalhe | Código obrigatório; o iFood pode recusar |
 | Negociação | Aparece no alto de Pedidos e no detalhe, com prazo; aceitar ou recusar com motivo. Contraproposta fica fora | Sem resposta, o iFood decide |
@@ -51,6 +51,7 @@ Os pedidos do iFood entram sozinhos no quadro do restaurante, junto com os do si
 | 404 no detalhe | Até 3 tentativas: o evento acabou de chegar, então pode ser atraso do iFood. O resumo manda não repetir em laço |
 | Loja sem permissão | Sai da consulta por 30 min, com um aviso, para não calar as outras |
 | Evento sem a loja | O resumo não lista `merchantId` no evento. Se faltar, a consulta passa a ser loja por loja |
+| Registro | Rota, resposta e eventos em `data/ifood-log`, um arquivo por dia (UTC), por 30 dias. Sem segredos nem conteúdo dos pedidos |
 | Troca de ligação | Recusada com pedido do iFood em andamento |
 
 ### Conferir com credenciais, antes de usar com um restaurante
@@ -83,5 +84,5 @@ Consulta e confirmação de leitura, status só por evento, prazo de 8 min, moti
 1. Como a loja autoriza um aplicativo centralizado.
 2. Critérios detalhados e prazo da homologação. Confirmado: conta profissional com CNPJ, aplicação completa e módulos Order e Events.
 3. Termos: por quanto tempo guardar nome e endereço, e se telefone e CPF podem ser mostrados para atender o pedido e emitir a nota.
-4. Quando confirmar pedido agendado (por ora, o mesmo prazo de 8 min).
+4. Se o prazo do pedido agendado conta mesmo do início do preparo (visto só em trechos da documentação).
 5. Se consumo no local usa mesmo `readyToPickup`.

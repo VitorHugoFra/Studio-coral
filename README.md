@@ -189,6 +189,7 @@ No **simulador**, nada sai do servidor, e o botão **Receber pedido de teste** f
 - Os clientes do iFood **não entram em Contatos** nem nos filtros de público, porque os termos da API não permitem usar esses dados em campanhas.
 - A importação de planilha recusa pedidos do iFood feitos enquanto a integração esteve ligada, para não contar a venda duas vezes. No dia em que ela foi ligada ou desligada, a planilha precisa ter a hora do pedido.
 - Se os pedidos pararem de chegar, o motivo fica no alto de **Pedidos** enquanto durar.
+- As chamadas ao iFood ficam registradas em `data/ifood-log`, um arquivo por dia (horário UTC), por 30 dias, sem segredos nem o conteúdo dos pedidos.
 - Os dois provedores seguem o contrato `IfoodGateway` (`src/ifood`). Pendências no [documento de desenho](docs/superpowers/specs/2026-12-28-ifood-design.md).
 
 ## Pedidos (painel)

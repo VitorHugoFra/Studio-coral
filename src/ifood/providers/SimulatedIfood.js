@@ -91,7 +91,9 @@ class SimulatedIfood extends IfoodGateway {
       pending: cash ? total : 0,
       changeFor: cash ? Math.ceil(total / 50) * 50 : null,
       paymentLabel: cash ? 'Dinheiro' : 'Pago pelo iFood',
+      paidLabel: cash ? null : 'Crédito Visa',
       scheduledFor: null,
+      preparationStart: null,
       ...data,
       fulfillment,
       deliveredBy,
@@ -129,7 +131,7 @@ class SimulatedIfood extends IfoodGateway {
     const now = this.now();
     for (const [id, order] of this.orders) {
       const ref = { id, merchantId: order.merchantId };
-      if (order.data && !order.confirmed && !order.closed && now - new Date(order.data.createdAt).getTime() >= CONFIRM_LIMIT_MS) {
+      if (order.data && !order.confirmed && !order.closed && now - Math.max(new Date(order.data.createdAt).getTime(), new Date(order.data.preparationStart || 0).getTime()) >= CONFIRM_LIMIT_MS) {
         this.emit('canceled', ref, { reason: 'O pedido não foi aceito em 8 minutos.' });
       }
       if (order.dispute && now >= new Date(order.dispute.expiresAt).getTime()) {
