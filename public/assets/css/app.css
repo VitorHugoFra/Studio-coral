@@ -139,6 +139,8 @@
 .flags .order { color: var(--brown); font-weight: 700; }
 
 /* Conexão */
+/* O quadro de código não quebra linha: a coluna não pode crescer com ele */
+.conn-page, .conn-page .card { grid-template-columns: minmax(0, 1fr); }
 .providers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .provider { padding: 16px 18px; cursor: pointer; border: 1px solid var(--line); background: var(--white); border-radius: var(--r-lg); text-align: left; display: grid; gap: 6px; align-content: start; }
 .provider:hover { border-color: var(--line-2); }
@@ -167,7 +169,8 @@
   .stats .money { grid-column: 1 / -1; border-top: 1px solid var(--line); }
 }
 @media (max-width: 1080px) {
-  .dash-grid, .editor-grid { grid-template-columns: 1fr; }
+  /* minmax(0, …): tabela ou código largo rola dentro do cartão, sem alargar a página */
+  .dash-grid, .editor-grid { grid-template-columns: minmax(0, 1fr); }
   .preview-col { position: static; }
   .providers { grid-template-columns: 1fr; }
 }

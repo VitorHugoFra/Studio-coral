@@ -1063,7 +1063,7 @@
 
     <!-- ─────────── CONEXÃO ─────────── -->
     <template x-if="route.name === 'conexao'">
-      <section class="stack">
+      <section class="stack conn-page">
         <div class="providers">
           <template x-for="p in providers" :key="p.key">
             <button class="provider" :class="{ on: p.active }" @click="!p.active && useProvider(p.key)">
@@ -1129,7 +1129,7 @@ dispatch = new DispatchService({ <span class="k">messaging</span>, ... })</div>
 
           <div class="card card-pad" style="display:grid;justify-items:center;gap:12px">
             <template x-if="conn.provider === 'simulator'">
-              <div style="display:grid;gap:12px;justify-items:center;width:100%">
+              <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px;justify-items:center;width:100%">
                 <p class="small muted center" style="margin:0;max-width:340px">Mensagens que o simulador “enviou”. Os links funcionam: abra um para fazer um pedido no site de demonstração.</p>
                 <div class="phone">
                   <div class="phone-screen">
