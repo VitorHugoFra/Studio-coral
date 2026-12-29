@@ -96,6 +96,9 @@ async function createApp({ config = defaultConfig, overrides = {}, seed = true, 
     // Pagamentos pendentes com prazo vencido são cancelados de tempos em tempos (etapa 5)
     const payments = container.resolve('payments');
     payments.start();
+    // Pedidos do iFood, dos restaurantes com a integração ligada
+    const ifood = container.resolve('ifood');
+    ifood.start();
 
     // Reconecta automaticamente o provedor ativo (no WPPConnect usa a sessão salva)
     const { session, tokensDir } = config.messaging.wppconnect;
@@ -116,6 +119,7 @@ async function createApp({ config = defaultConfig, overrides = {}, seed = true, 
         const atMost = (ms, promise) => Promise.race([promise, new Promise((r) => { setTimeout(r, ms).unref(); })]);
         dispatch.stop();
         payments.stop();
+        await atMost(3000, ifood.stop());
         // Espera o envio em andamento (no máximo 3 s) antes de desligar o canal
         await atMost(3000, dispatch.idle());
         // Fecha o navegador do WPPConnect mantendo a sessão salva

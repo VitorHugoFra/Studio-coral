@@ -13,8 +13,8 @@ const table = defineTable({
   columns: ['restaurantId', 'campaignId', 'messageId', 'contactId', 'code', 'customerName', 'orderId', 'value', 'items',
     'number', 'trackingCode', 'source', 'channel', 'status', 'statusLog', 'fulfillment', 'phone', 'cpf', 'address',
     'neighborhood', 'notes', 'subtotal', 'discount', 'coupon', 'referralId', 'couponId',
-    'paymentMethod', 'paymentStatus', 'paymentProvider', 'paymentId', 'paymentUrl', 'paymentPix', 'paidAt', 'paymentError', 'paymentCheckedAt'],
-  json: ['items', 'statusLog', 'address', 'paymentPix'],
+    'paymentMethod', 'paymentStatus', 'paymentProvider', 'paymentId', 'paymentUrl', 'paymentPix', 'paidAt', 'paymentError', 'paymentCheckedAt', 'external'],
+  json: ['items', 'statusLog', 'address', 'paymentPix', 'external'],
   numeric: ['value', 'subtotal', 'discount'],
   unique: {
     orders_tracking_code_key: 'Código de acompanhamento repetido.',
@@ -73,7 +73,7 @@ class OrdersRepo extends Repository {
     if (q) {
       const p = params.push(q);
       const digits = q.replace(/\D/g, '');
-      const or = [`position($${p} in lower(COALESCE(customer_name, ''))) > 0`, `position($${p} in lower(COALESCE(order_id, ''))) > 0`];
+      const or = [`position($${p} in lower(COALESCE(customer_name, ''))) > 0`, `position($${p} in lower(COALESCE(order_id, ''))) > 0`, `external->>'displayId' = ltrim($${p}, '#')`];
       // Telefone com pelo menos 4 dígitos; o número do pedido só quando a busca é um número ("12" ou "#12")
       if (digits.length >= 4) or.push(`phone LIKE '%' || $${params.push(digits)} || '%'`);
       if (/^#?\d{1,9}$/.test(q)) or.push(`number = $${params.push(Number(digits))}`);
@@ -125,6 +125,69 @@ class OrdersRepo extends Repository {
       WHERE id = $1 AND status = $2 RETURNING *`, [id, from, to, JSON.stringify([entry])]));
     if (row && target && typeof target === 'object') Object.assign(target, row);
     return row;
+  }
+
+  /** Acrescenta dados do canal externo (iFood) sem apagar os outros: a junção é feita no próprio SQL. */
+  async mergeExternal(target, patch) {
+    const row = this.map(await this.db.one("UPDATE orders SET external = COALESCE(external, '{}'::jsonb) || $2::jsonb, updated_at = now() WHERE id = $1 RETURNING *", [target.id, JSON.stringify(patch)]));
+    if (row) Object.assign(target, row);
+    return row;
+  }
+
+  /** A chamada falhou: tira a ação em andamento, se ainda for a mesma (outra pessoa pode ter pedido o cancelamento). */
+  async releaseAction(target, action) {
+    const row = this.map(await this.db.one("UPDATE orders SET external = external || '{\"pendingAction\": null}'::jsonb, updated_at = now() WHERE id = $1 AND external->'pendingAction' = $2::jsonb RETURNING *", [target.id, JSON.stringify(action)]));
+    if (row) Object.assign(target, row);
+    return row;
+  }
+
+  /** Grava a resposta dada à negociação sem apagar o resultado, que pode ter chegado durante a chamada. */
+  async answerDispute(target, disputeId, answer) {
+    const row = this.map(await this.db.one(`
+      UPDATE orders SET external = jsonb_set(external, '{dispute}', external->'dispute' || $3::jsonb), updated_at = now()
+      WHERE id = $1 AND external->'dispute'->>'id' = $2 RETURNING *`, [target.id, disputeId, JSON.stringify(answer)]));
+    if (row) Object.assign(target, row);
+    return row;
+  }
+
+  /**
+   * Marca a ação mandada ao iFood, que fica esperando o evento. Só uma por vez: devolve null se o status mudou ou se
+   * outra ainda espera resposta (feita depois de `staleBefore`). O cancelamento passa na frente das outras.
+   */
+  async claimAction(target, action, staleBefore) {
+    const row = this.map(await this.db.one(`
+      UPDATE orders SET external = external || jsonb_build_object('pendingAction', $3::jsonb, 'error', NULL), updated_at = now()
+      WHERE id = $1 AND status = $2
+        AND (external->>'pendingAction' IS NULL OR external->'pendingAction'->>'at' < $4 OR ($5 AND external->'pendingAction'->>'to' <> 'canceled'))
+      RETURNING *`, [target.id, target.status, JSON.stringify(action), staleBefore, action.to === 'canceled']));
+    if (row) Object.assign(target, row);
+    return row;
+  }
+
+  /** Pedidos do iFood sem aceite, com o prazo terminando antes de `limit`, ainda não avisados. Ação sem resposta desde antes de `staleBefore` não conta como aceite. */
+  ifoodToWarn(limit, staleBefore) {
+    return this.where("source = 'ifood' AND status = 'new' AND external->>'confirmBy' < $1 AND external->>'deadlineWarnedAt' IS NULL AND (external->>'pendingAction' IS NULL OR external->'pendingAction'->>'at' < $2)", [limit, staleBefore]);
+  }
+
+  /** Horários dos pedidos recebidos do iFood de verdade no período (a planilha não pode repetir). */
+  async ifoodTimes(restaurantId, from, to) {
+    if (!isUuid(restaurantId)) return [];
+    return (await this.db.many("SELECT created_at FROM orders WHERE restaurant_id = $1 AND source = 'ifood' AND external->>'simulated' = 'false' AND created_at >= $2 AND created_at < $3", [restaurantId, from, to])).map((r) => new Date(r.created_at).getTime());
+  }
+
+  /** O restaurante tem pedidos do iFood em andamento? */
+  async hasActiveIfood(restaurantId) {
+    if (!isUuid(restaurantId)) return false;
+    return !!(await this.db.one("SELECT 1 FROM orders WHERE restaurant_id = $1 AND source = 'ifood' AND status IN ('new', 'preparing', 'dispatched') LIMIT 1", [restaurantId]));
+  }
+
+  /** Pedidos com negociação do iFood esperando resposta (podem até já estar concluídos). */
+  async openDisputes(restaurantId = null) {
+    return this.mapAll(await this.db.many(`
+      SELECT * FROM orders WHERE source = 'ifood' AND ($1::uuid IS NULL OR restaurant_id = $1::uuid)
+        AND external->'dispute'->>'id' IS NOT NULL AND external->'dispute'->>'answer' IS NULL AND external->'dispute'->>'result' IS NULL
+        AND COALESCE(external->'dispute'->>'expiresAt' > $2, true)
+      ORDER BY external->'dispute'->>'expiresAt', id`, [scopeId(restaurantId), new Date(Date.now() - 10 * 60e3).toISOString()]));
   }
 
   /** Pedidos de um cliente, do mais novo para o mais antigo (ficha do cliente). */

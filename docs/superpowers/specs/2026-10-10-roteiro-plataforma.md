@@ -20,6 +20,7 @@ Registro das decisões tomadas com o Vitor antes de começar. Cada etapa tem o p
 | 5 | Pagamento online pelo site (Asaas) | 2 | implementada, aguardando conferência ([desenho](2026-10-24-etapa-5-pagamento-design.md)) |
 | 6 | Nota fiscal (Focus NFe) | 5 | a desenhar |
 | 7 | Documento de custos para publicar o sistema | — | pesquisa em andamento |
+| 8 | Pedidos do iFood no quadro | 2 | simulador e API real implementados; falta testar com as credenciais do iFood ([desenho](2026-12-28-ifood-design.md)) |
 
 ## Decisões já tomadas
 

@@ -3,8 +3,8 @@ const { Repository } = require('./base');
 
 const table = defineTable({
   name: 'restaurants',
-  columns: ['name', 'slug', 'segment', 'city', 'siteUrl', 'phone', 'audience', 'products', 'goals', 'tone', 'color', 'coupon', 'tagline', 'instagram', 'emoji', 'address', 'hours', 'logoUrl', 'menu', 'banners', 'requireApproval', 'demo', 'referral', 'payment'],
-  json: ['menu', 'banners', 'referral', 'payment', 'paymentSecret'],
+  columns: ['name', 'slug', 'segment', 'city', 'siteUrl', 'phone', 'audience', 'products', 'goals', 'tone', 'color', 'coupon', 'tagline', 'instagram', 'emoji', 'address', 'hours', 'logoUrl', 'menu', 'banners', 'requireApproval', 'demo', 'referral', 'payment', 'ifood'],
+  json: ['menu', 'banners', 'referral', 'payment', 'paymentSecret', 'ifood'],
   hidden: ['orderSeq', 'paymentSecret'],
   unique: { restaurants_slug_key: 'Já existe um restaurante com este endereço.' },
 });

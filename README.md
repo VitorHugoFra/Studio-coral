@@ -170,6 +170,27 @@ Na ficha do restaurante, aba **Pagamento**, a agência liga o pagamento online, 
 - Cancelar um pedido pago estorna o valor. Se o estorno falhar, o pedido é cancelado e o erro aparece no detalhe.
 - Repasse para a agência: defina `AGENCY_ASAAS_WALLET_ID` e a % no restaurante (split do Asaas).
 
+## iFood
+
+Na ficha do restaurante, aba **iFood**, a agência liga o recebimento dos pedidos do iFood no quadro e escolhe a ligação:
+
+- **iFood de verdade:** precisa das credenciais do aplicativo centralizado da agência (`IFOOD_CLIENT_ID` e `IFOOD_CLIENT_SECRET` no `.env`), da permissão da loja ao aplicativo e do id da loja. Salve e use **Testar conexão** antes de ligar. **Ainda não foi testado com o iFood**, só contra um servidor falso (`test/helpers/fakeIfood.js`).
+- **Ligar deixa a loja online no iFood**, porque a consulta marca presença. Desligar, ou o servidor parar, interrompe os pedidos.
+- Use as credenciais em um servidor só: dois ligados ao mesmo tempo dividem os pedidos entre si.
+
+No **simulador**, nada sai do servidor, e o botão **Receber pedido de teste** faz um pedido chegar como chegaria um de verdade. Os pedidos de teste contam nos relatórios.
+
+- O pedido aparece em **Novos** com aviso, como `iFood #1234`, com os complementos, quem entrega e se já foi pago ou quanto cobrar (e o troco).
+- **Aceite em até 8 minutos**, ou o iFood cancela. O cartão mostra a contagem, e o painel avisa com som quando faltam 3.
+- O quadro só muda quando o iFood responde; até lá, o pedido mostra "Aguardando o iFood". Quem conclui o pedido é o iFood (no simulador, 1 minuto depois do despacho).
+- Para cancelar, escolha um dos motivos do iFood. Ele pode negar, e a negativa aparece no detalhe.
+- Negociações abertas pelo cliente aparecem no alto de **Pedidos**, com o prazo para aceitar ou recusar. O botão **Simular negociação**, no detalhe do pedido, serve para testar.
+- A venda desconta só o que a loja paga de desconto; o que o iFood paga aparece separado.
+- Os clientes do iFood **não entram em Contatos** nem nos filtros de público, porque os termos da API não permitem usar esses dados em campanhas.
+- A importação de planilha recusa pedidos do iFood feitos enquanto a integração esteve ligada, para não contar a venda duas vezes. No dia em que ela foi ligada ou desligada, a planilha precisa ter a hora do pedido.
+- Se os pedidos pararem de chegar, o motivo fica no alto de **Pedidos** enquanto durar.
+- Os dois provedores seguem o contrato `IfoodGateway` (`src/ifood`). Pendências no [documento de desenho](docs/superpowers/specs/2026-12-28-ifood-design.md).
+
 ## Pedidos (painel)
 
 Em **Pedidos**, agência e restaurante veem os pedidos em tempo real (o restaurante, só os dele):

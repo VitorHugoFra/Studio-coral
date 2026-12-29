@@ -3,13 +3,13 @@ const input = require('./orderInput');
 const { MessagingProvider } = require('../messaging/MessagingProvider');
 const { PaymentService } = require('./PaymentService');
 
-/** Caminho do pedido, na ordem. Cancelado fica fora: dá para cancelar de qualquer passo antes do fim. */
-const FLOW = ['new', 'preparing', 'dispatched', 'completed'];
-const FINAL = new Set(['completed', 'canceled']);
-const STATUSES = new Set([...FLOW, 'canceled']);
-const SOURCES = new Set(['site', 'campaign', 'import', 'referral']);
+const { IfoodService } = require('./IfoodService');
+const { FLOW, FINAL, STATUSES, canMove } = require('./OrderFlow');
+
+const SOURCES = new Set(['site', 'campaign', 'import', 'referral', 'ifood']);
 const DISCOUNT_RATE = 0.1; // cupom do site: 10%, como no site de demonstração desde a etapa 1
 const MAX_IMPORT_ROWS = 5000;
+const DAY = 864e5;
 
 const { invalid, round2, text } = input;
 const notFound = (message) => Object.assign(new Error(message), { status: 404 });
@@ -35,12 +35,13 @@ const externalItems = (items) => (Array.isArray(items) ? items : []).slice(0, 50
  * pedidos de sites externos e importação de planilhas. As rotas só traduzem HTTP para cá.
  */
 class OrderService {
-  constructor({ repos, events, config, referrals = null, payments = null, logger = console }) {
+  constructor({ repos, events, config, referrals = null, payments = null, ifood = null, logger = console }) {
     this.repos = repos;
     this.events = events;
     this.config = config;
     this.referrals = referrals; // indicação e cupons (etapa 4)
     this.payments = payments; // pagamento online (etapa 5)
+    this.ifood = ifood; // pedidos do iFood: a mudança de status passa por ele
     this.logger = logger;
   }
 
@@ -50,8 +51,7 @@ class OrderService {
 
   /** Só para a frente (pode pular passos) ou para cancelado; concluído e cancelado são finais. */
   static canMove(from, to) {
-    if (FINAL.has(from) || !STATUSES.has(to) || from === to) return false;
-    return to === 'canceled' || FLOW.indexOf(to) > FLOW.indexOf(from);
+    return canMove(from, to);
   }
 
   trackingUrl(order) {
@@ -228,12 +228,13 @@ class OrderService {
   }
 
   /** Muda o status (painel). Quem viu uma versão antiga e perdeu a corrida recebe 409. */
-  async changeStatus(order, to, user) {
+  async changeStatus(order, to, user, options = {}) {
     if (!STATUSES.has(to)) throw invalid('Status inválido.');
     if (order.status === to) return order;
     if (FINAL.has(order.status)) throw invalid(order.status === 'canceled' ? 'Este pedido foi cancelado e não muda mais.' : 'Este pedido já foi concluído e não muda mais.');
     if (!OrderService.canMove(order.status, to)) throw invalid('O pedido só avança. Para desfazer, cancele.');
     if (order.paymentStatus === 'pending' && to !== 'canceled') throw invalid('Este pedido ainda está esperando o pagamento do cliente.');
+    if (order.source === 'ifood' && this.ifood) return this.ifood.changeStatus(order, to, user, options);
     const entry = { status: to, at: new Date().toISOString(), by: user?.name || null };
     const saved = await this.repos.orders.changeStatus(order, { from: order.status, to, entry });
     if (!saved) throw conflict('O pedido foi atualizado por outra pessoa. Recarregue para ver a situação atual.');
@@ -278,20 +279,47 @@ class OrderService {
   }
 
   // ── Importação de planilha ─────────────────────────────────
+  /** Horários dos pedidos que a integração já trouxe, no intervalo da planilha (com um dia de folga). */
+  async receivedFromIfood(restaurant, rows) {
+    const times = rows.map((row) => input.sheetDate(row?.date)?.getTime()).filter(Boolean);
+    if (!times.length) return [];
+    const [from, to] = times.reduce(([a, b], t) => [Math.min(a, t), Math.max(b, t)], [Infinity, -Infinity]);
+    return this.repos.orders.ifoodTimes(restaurant.id, new Date(from - DAY).toISOString(), new Date(to + 2 * DAY).toISOString());
+  }
+
+  /**
+   * Linha da planilha do iFood que já veio pela integração. O número da planilha não é o id da API, então vale a
+   * hora: dentro de um período ligado, ou no mesmo minuto de um pedido recebido (ao ligar, chegam alguns de antes).
+   */
+  static checkNotReceived(restaurant, order, row, received) {
+    const from = new Date(order.createdAt);
+    const timed = /\d:\d{2}/.test(String(row.date));
+    const until = timed ? Math.floor(from.getTime() / 60e3) * 60e3 + 60e3 : new Date(from.getFullYear(), from.getMonth(), from.getDate() + 1).getTime();
+    const start = timed ? until - 60e3 : from.getTime();
+    const coverage = timed ? IfoodService.coverage(restaurant, from.getTime(), from.getTime() + 1) : IfoodService.coverage(restaurant, start, until);
+    const same = received.some((t) => t >= start && t < until);
+    if (coverage === 'all' || (timed && same)) throw invalid('Este pedido já chegou pela integração com o iFood.');
+    if (coverage || same) throw invalid('Informe também a hora: neste dia, parte dos pedidos chegou pela integração com o iFood.');
+  }
+
   /** Valida as linhas e separa o que entra, o que já existe e os erros (sem gravar nada). */
-  async prepareImport({ restaurantId, rows }) {
+  async prepareImport({ restaurantId, rows, channel }) {
     const restaurant = await this.repos.restaurants.get(restaurantId);
     if (!restaurant) throw invalid('Selecione o restaurante.');
     if (!Array.isArray(rows) || !rows.length) throw invalid('A planilha não tem pedidos.');
     if (rows.length > MAX_IMPORT_ROWS) throw invalid(`Importe no máximo ${MAX_IMPORT_ROWS.toLocaleString('pt-BR')} pedidos por vez.`);
     const valid = [];
     const errors = [];
+    // Com o iFood ligado, os pedidos dele chegam sozinhos: a planilha só completa o que é de fora desses períodos
+    const fromIfood = /ifood/i.test(String(channel || ''));
+    const received = fromIfood ? await this.receivedFromIfood(restaurant, rows) : [];
     const seen = new Set();
     let repeated = 0;
     rows.forEach((row, i) => {
       const line = Number.isInteger(row?.line) ? row.line : i + 1;
       try {
         const order = input.sheetOrder(row || {});
+        if (fromIfood) OrderService.checkNotReceived(restaurant, order, row, received);
         if (seen.has(order.orderId)) { repeated += 1; return; }
         seen.add(order.orderId);
         valid.push(order);
@@ -306,8 +334,8 @@ class OrderService {
     return { restaurant, fresh, duplicated: existing.size + repeated, errors, newContacts: newPhones.size };
   }
 
-  async previewImport({ restaurantId, rows }) {
-    const { fresh, duplicated, errors, newContacts } = await this.prepareImport({ restaurantId, rows });
+  async previewImport({ restaurantId, rows, channel }) {
+    const { fresh, duplicated, errors, newContacts } = await this.prepareImport({ restaurantId, rows, channel });
     return {
       total: rows.length,
       toImport: fresh.length,
@@ -325,7 +353,7 @@ class OrderService {
    * confirmado pela agência; contatos que já existem não mudam de autorização.
    */
   async runImport({ restaurantId, rows, channel, consent = false }) {
-    const { restaurant, fresh, duplicated, errors } = await this.prepareImport({ restaurantId, rows });
+    const { restaurant, fresh, duplicated, errors } = await this.prepareImport({ restaurantId, rows, channel });
     const label = text(channel, 40) || null;
     const result = await this.repos.tx(async (r) => {
       const byKey = async () => new Map((await r.contacts.byRestaurant(restaurant.id)).map((c) => [MessagingProvider.phoneKey(c.phone), c]));
