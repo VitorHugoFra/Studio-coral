@@ -20,6 +20,13 @@ function panel() {
   return factory();
 }
 
+it('pedido parado: encerrar pede confirmação antes de gravar', async () => {
+  const p = panel();
+  p.closeStuck({ id: '1', source: 'ifood', external: { displayId: '1234' } }, 'canceled');
+  assert.match(p.confirmBox.title, /iFood #1234/);
+  assert.match(p.confirmBox.text, /Não dá para desfazer/);
+});
+
 it('cartão do quadro: mostra para quando é o pedido agendado, até ele sair', () => {
   const p = panel();
   const today = new Date();

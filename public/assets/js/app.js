@@ -907,12 +907,13 @@ document.addEventListener('alpine:init', () => {
       } catch (err) { this.error(err); }
     },
     /** Pedido parado: encerra só aqui. Entregue conta como venda; não entregue, não. */
-    async closeStuck(o, to) {
-      try {
+    closeStuck(o, to) {
+      const done = to === 'completed';
+      this.confirm(`Encerrar ${this.orderLabel(o)} como ${done ? 'entregue' : 'não entregue'}?`, `${done ? 'O pedido conta como venda.' : 'O pedido não conta como venda.'} Ele sai do quadro, e o iFood não é avisado. Confira antes no aplicativo do iFood. Não dá para desfazer.`, async () => {
         const saved = await api(`/orders/${o.id}/ifood/close`, { method: 'POST', body: { to } });
         if (this.orderModal?.id === saved.id) this.orderModal = saved;
         await this.loadOrders();
-      } catch (err) { this.error(err); }
+      }, 'Encerrar pedido');
     },
     async simulateDispute(o) {
       try { await api(`/orders/${o.id}/ifood/simulate-dispute`, { method: 'POST' }); this.toast('A negociação de teste chega em alguns segundos.', 'iFood'); } catch (err) { this.error(err); }

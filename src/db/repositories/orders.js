@@ -175,6 +175,12 @@ class OrdersRepo extends Repository {
     return (await this.db.many("SELECT created_at, external->>'displayId' AS display_id FROM orders WHERE restaurant_id = $1 AND source = 'ifood' AND external->>'simulated' = 'false' AND created_at >= $2 AND created_at < $3", [restaurantId, from, to])).map((r) => ({ at: new Date(r.created_at).getTime(), displayId: r.display_id }));
   }
 
+  /** A venda deste pedido já entrou pela planilha do iFood? Mesmo número, em horário próximo ou no dia (planilha sem hora). */
+  async ifoodImported(restaurantId, displayId, { from, to, day }) {
+    if (!isUuid(restaurantId) || !displayId) return false;
+    return !!(await this.db.one("SELECT 1 FROM orders WHERE restaurant_id = $1 AND source = 'import' AND channel ILIKE '%ifood%' AND order_id = ANY($2::text[]) AND (created_at BETWEEN $3 AND $4 OR created_at = $5) LIMIT 1", [restaurantId, [displayId, `#${displayId}`], from, to, day]));
+  }
+
   /** Pedidos do simulador em andamento, para ele continuar depois de o servidor reiniciar. */
   activeSimulatedIfood() {
     return this.where("source = 'ifood' AND status IN ('new', 'preparing', 'dispatched') AND external->>'simulated' = 'true'", []);

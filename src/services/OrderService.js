@@ -289,10 +289,11 @@ class OrderService {
 
   /**
    * Recusa a linha da planilha do iFood que já veio pela integração. O número da planilha pode não ser o que a API
-   * manda, então vale também a hora: o mesmo minuto de um pedido recebido. Sem um pedido correspondente, mas dentro de
-   * um período ligado, a venda pode ter se perdido: devolve true, e só entra se a agência confirmar.
+   * manda, então vale também a hora: o mesmo minuto de um pedido recebido. O número curto se repete com o tempo, e só
+   * conta em horário próximo. Sem um pedido correspondente, mas dentro de um período ligado, a venda pode ter se
+   * perdido: devolve true, e só entra se a agência confirmar.
    */
-  static checkNotReceived(restaurant, order, row, received, includeMissing) {
+  static checkNotReceived(restaurant, order, row, received, now = Date.now()) {
     const from = new Date(order.createdAt);
     const timed = /\d:\d{2}/.test(String(row.date));
     const until = timed ? Math.floor(from.getTime() / 60e3) * 60e3 + 60e3 : new Date(from.getFullYear(), from.getMonth(), from.getDate() + 1).getTime();
@@ -300,10 +301,12 @@ class OrderService {
     const coverage = timed ? IfoodService.coverage(restaurant, from.getTime(), from.getTime() + 1) : IfoodService.coverage(restaurant, start, until);
     const same = received.some((r) => r.at >= start && r.at < until);
     const number = order.orderId.replace(/^#/, '');
-    const known = received.some((r) => r.displayId === number && r.at >= start - DAY && r.at < until + DAY);
+    const slack = timed ? IfoodService.SAME_NUMBER_MS : 0;
+    const known = received.some((r) => r.displayId === number && r.at >= start - slack && r.at < until + slack);
     if (known || (timed && same)) throw invalid('Este pedido já chegou pela integração com o iFood.');
+    if (coverage && until > now - IfoodService.LATE_ORDER_MS) throw invalid('Pedido recente: ainda pode chegar pela integração com o iFood. Importe 12 horas depois.');
     if (coverage === 'all' && !same) return true;
-    if (same || (coverage && !includeMissing)) throw invalid('Informe também a hora: neste dia, parte dos pedidos chegou pela integração com o iFood.');
+    if (same || coverage) throw invalid('Informe também a hora: neste dia, parte dos pedidos chegou pela integração com o iFood.');
     return false;
   }
 
@@ -326,7 +329,7 @@ class OrderService {
       const line = Number.isInteger(row?.line) ? row.line : i + 1;
       try {
         const order = input.sheetOrder(row || {});
-        const lost = fromIfood && OrderService.checkNotReceived(restaurant, order, row, received, includeMissing);
+        const lost = fromIfood && OrderService.checkNotReceived(restaurant, order, row, received);
         if (seen.has(order.orderId)) { repeated += 1; return; }
         seen.add(order.orderId);
         if (lost) missing.add(order.orderId);

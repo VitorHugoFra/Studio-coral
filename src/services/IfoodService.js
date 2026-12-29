@@ -16,6 +16,9 @@ const MAX_ORDER_FAILURES = 8; // por pedido: o iFood bloqueia quem lê o mesmo p
 const KEEP_EVENTS_MS = 7 * 864e5;
 const LOST_WINDOW_MS = 12 * 36e5;
 const STUCK_AFTER_MS = 2 * 36e5; // pedido aberto sem novidade há este tempo: a agência pode encerrar só no painel
+const OUTAGE_MS = 30 * 60e3; // iFood sem responder há este tempo: não é mais uma queda passageira
+const LONG_RETRY_MS = 60e3; // nova tentativa depois disto: o aviso não espera por ela
+const SAME_NUMBER_MS = 3 * 36e5; // o número curto se repete: só identifica o pedido em horário próximo
 const FULFILLMENTS = new Set(['delivery', 'pickup', 'onsite']);
 const conflict = (message) => Object.assign(new Error(message), { status: 409 });
 const giveUp = (message) => Object.assign(new Error(message), { retry: false });
@@ -41,11 +44,17 @@ class IfoodService {
     this.gateways = { simulated, api }; // api: null sem as credenciais
     this.polling = {}; // por provedor: { nextAt, failures }
     this.warned = new Set(); // lojas sem permissão já avisadas
+    this.unread = new Set(); // pedidos que não abriram, já avisados
     this.purgedAt = 0;
     this.resumed = false; // o simulador já recebeu de volta os pedidos de antes de reiniciar?
     this.running = null;
     this.timer = null;
   }
+
+  static get SAME_NUMBER_MS() { return SAME_NUMBER_MS; }
+
+  /** Até quando um pedido perdido ainda pode chegar: antes disso, a planilha não o aceita. */
+  static get LATE_ORDER_MS() { return LOST_WINDOW_MS; }
 
   // ── Configuração ───────────────────────────────────────────
   async configPatch(restaurant, raw) {
@@ -149,7 +158,7 @@ class IfoodService {
       gateway.resume?.(await this.repos.orders.activeSimulatedIfood());
       this.resumed = true;
     }
-    if (!restaurants.length) return;
+    if (!restaurants.length) { state.failures = 0; return; }
     let failure = null;
     const size = gateway.batchSize;
     for (let i = 0; i < restaurants.length; i += size) {
@@ -162,6 +171,7 @@ class IfoodService {
     this.warnDenied(gateway, restaurants);
     if (!failure) { state.failures = 0; return; }
     state.failures += 1;
+    if (state.failures === 1) state.failingSince = Date.now();
     state.nextAt = Date.now() + Math.max(interval, Math.min(interval * 2 ** (state.failures - 1), MAX_POLL_WAIT_MS), failure.retryAfterMs || 0);
     if (state.failures === POLL_FAILURES_TO_WARN) {
       const denied = new Set(gateway.deniedMerchants()); // estas já têm o próprio aviso
@@ -187,13 +197,16 @@ class IfoodService {
   }
 
   /**
-   * Pedido que não entra no quadro: avisa uma vez, já na segunda falha, enquanto ainda dá para aceitar pelo
-   * aplicativo do iFood. Se o pedido já está no quadro, o aviso sai só quando o sistema desiste do evento.
+   * Pedido que não entra no quadro: avisa uma vez, na segunda falha ou já na primeira se a próxima tentativa demorar,
+   * enquanto ainda dá para aceitar pelo aplicativo do iFood. Se o pedido já está no quadro, o aviso sai só quando o sistema desiste do evento.
    */
-  async warnUnread(row, retry) {
+  async warnUnread(row, retry, wait) {
     const failures = await this.repos.ifoodEvents.failuresOf(row.orderRef);
     const missing = !(await this.repos.orders.findByOrderId(row.restaurantId, PREFIX + row.orderRef));
-    if (missing ? !(failures === 2 || (!retry && failures < 2)) : retry) return;
+    if (missing) {
+      if (failures > 2 || this.unread.has(row.orderRef) || (failures < 2 && retry && wait <= LONG_RETRY_MS)) return;
+      this.unread.add(row.orderRef);
+    } else if (retry) return;
     const name = (await this.repos.restaurants.get(row.restaurantId))?.name || 'Restaurante';
     if (!missing) this.problem(row.restaurantId, `${name}: uma mudança em um pedido do iFood não pôde ser lida. Confira no aplicativo do iFood.`);
     else if (row.event.type === 'placed') this.problem(row.restaurantId, `${name}: chegou um pedido do iFood que não está abrindo aqui. Aceite pelo aplicativo do iFood; o prazo é de 8 minutos.`, { urgent: true });
@@ -237,6 +250,7 @@ class IfoodService {
   async process(now = Date.now()) {
     if (now - this.purgedAt > 864e5) {
       this.purgedAt = now;
+      this.unread.clear();
       await this.repos.ifoodEvents.purge(iso(Date.now() - KEEP_EVENTS_MS));
     }
     const down = new Set(); // provedores que recusaram a credencial nesta rodada
@@ -259,10 +273,11 @@ class IfoodService {
         }
         const attempts = row.attempts + 1;
         const retry = err.retry !== false && attempts < (err.maxAttempts || MAX_ATTEMPTS);
-        await this.repos.ifoodEvents.failed(row.id, { error: err.message, retryAt: retry ? iso(now + Math.max(30e3 * 2 ** (attempts - 1), err.retryAfterMs || 0)) : null });
+        const wait = Math.max(30e3 * 2 ** (attempts - 1), err.retryAfterMs || 0);
+        await this.repos.ifoodEvents.failed(row.id, { error: err.message, retryAt: retry ? iso(now + wait) : null });
         this.logger.warn(`[ifood] evento ${row.event.type} do pedido ${row.orderRef}${retry ? '' : ' (desistiu)'}:`, err.message);
         if (retry) waiting.add(row.orderRef);
-        await this.warnUnread(row, retry);
+        await this.warnUnread(row, retry, wait);
       }
     }
   }
@@ -270,6 +285,7 @@ class IfoodService {
   async handle(event, restaurantId) {
     // Evento que chegou sem o "placed" (ou cujo "placed" falhou): o pedido é criado aqui mesmo
     const order = (await this.repos.orders.findByOrderId(restaurantId, PREFIX + event.orderId)) || (await this.receive(event, restaurantId));
+    if (!order) return null; // a venda já entrou pela planilha
     const at = event.createdAt || new Date().toISOString();
 
     if (event.type === 'cancel_denied') return this.merge(order, { pendingAction: null, error: event.reason || 'O iFood negou o cancelamento.' });
@@ -313,6 +329,10 @@ class IfoodService {
     if ((await this.repos.ifoodEvents.failuresOf(event.orderId)) >= MAX_ORDER_FAILURES) throw giveUp('o pedido já falhou vezes demais');
     const provider = event.provider || 'simulated';
     const o = await this.gateway(provider).getOrder({ id: event.orderId, merchantId: event.merchantId });
+    if (provider === 'api' && (await this.alreadyImported(restaurantId, o))) {
+      this.logger.warn(`[ifood] pedido ${event.orderId}: chegou atrasado, e a venda já tinha entrado pela planilha`);
+      return null;
+    }
     const items = (o.items || []).map((it) => ({
       name: text(it.name, 200),
       qty: Number(it.qty) || 1,
@@ -371,6 +391,15 @@ class IfoodService {
     return created;
   }
 
+  /** Pedido que chegou tarde, depois de a agência importar a venda pela planilha. O que ainda vai ser preparado sempre entra. */
+  async alreadyImported(restaurantId, o) {
+    const at = new Date(o.createdAt || NaN).getTime();
+    if (!(at < Date.now() - LOST_WINDOW_MS) || new Date(o.scheduledFor || 0).getTime() > Date.now()) return false;
+    const day = new Date(at);
+    day.setHours(0, 0, 0, 0);
+    return this.repos.orders.ifoodImported(restaurantId, o.displayId, { from: iso(at - SAME_NUMBER_MS), to: iso(at + SAME_NUMBER_MS), day: day.toISOString() });
+  }
+
   /** Pedido perto de ser cancelado por falta de aceite: um aviso só, em qualquer tela do painel (o agendado tem também um lembrete). */
   async warnDeadlines(now = Date.now()) {
     for (const order of await this.repos.orders.ifoodToWarn(iso(now + WARN_BEFORE_MS), iso(now - ANSWER_WAIT_MS), iso(now))) {
@@ -417,14 +446,16 @@ class IfoodService {
 
   /**
    * Pedido aberto cujo desfecho não deve mais chegar: sem novidade há muito tempo, ou com a ligação dele desligada ou
-   * com problema. Só nestes casos a agência pode encerrar aqui.
+   * com um problema que não é passageiro. Só nestes casos a agência pode encerrar aqui.
    */
   isStuck(order, restaurant, now = Date.now()) {
     if (order.source !== 'ifood' || ['completed', 'canceled'].includes(order.status)) return false;
     const provider = order.external?.simulated === false ? 'api' : 'simulated';
     const gateway = this.gateways[provider];
+    const polling = this.polling[provider];
+    const outage = polling?.failures >= POLL_FAILURES_TO_WARN && now - polling.failingSince >= OUTAGE_MS;
     const working = !!restaurant?.ifood?.enabled && IfoodService.provider(restaurant) === provider && !!gateway
-      && !gateway.deniedMerchants().includes(order.external?.merchantId) && !(this.polling[provider]?.failures >= POLL_FAILURES_TO_WARN);
+      && !gateway.deniedMerchants().includes(order.external?.merchantId) && !outage;
     if (!working) return true;
     const times = [order.createdAt, order.statusLog?.at(-1)?.at, order.external?.confirmBy, order.external?.scheduledFor];
     return Math.max(...times.map((t) => new Date(t || 0).getTime() || 0)) < now - STUCK_AFTER_MS;

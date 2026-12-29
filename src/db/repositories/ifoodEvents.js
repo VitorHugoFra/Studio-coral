@@ -34,11 +34,11 @@ class IfoodEventsRepo {
     await this.db.query('UPDATE ifood_events SET error = $2, next_attempt_at = $3::timestamptz WHERE id = $1', [id, String(error).slice(0, 500), until]);
   }
 
-  /** Restaurantes com pedidos que não puderam ser lidos (ou já falharam duas vezes) desde `since` (os que entraram depois não contam). */
+  /** Restaurantes com pedidos que não puderam ser lidos (ou já falharam duas vezes, ou esperam demais pela segunda tentativa) desde `since` (os que entraram depois não contam). */
   async lostSince(since) {
     return (await this.db.many(`
       SELECT e.restaurant_id, count(DISTINCT e.order_ref)::int AS n FROM ifood_events e
-      WHERE (e.status = 'failed' OR (e.status = 'pending' AND e.attempts >= 2)) AND e.created_at >= $1
+      WHERE (e.status = 'failed' OR (e.status = 'pending' AND (e.attempts >= 2 OR (e.attempts = 1 AND e.next_attempt_at > e.created_at + interval '2 minutes')))) AND e.created_at >= $1
         AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.restaurant_id = e.restaurant_id AND o.order_id = 'ifood-' || e.order_ref)
       GROUP BY 1`, [since])).map((r) => ({ restaurantId: r.restaurant_id, orders: r.n }));
   }
