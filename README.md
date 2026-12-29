@@ -187,7 +187,8 @@ No **simulador**, nada sai do servidor, e o botão **Receber pedido de teste** f
 - Negociações abertas pelo cliente aparecem no alto de **Pedidos**, com o prazo para aceitar ou recusar. O botão **Simular negociação**, no detalhe do pedido, serve para testar.
 - A venda desconta só o que a loja paga de desconto; o que o iFood paga aparece separado.
 - Os clientes do iFood **não entram em Contatos** nem nos filtros de público, porque os termos da API não permitem usar esses dados em campanhas.
-- A importação de planilha recusa pedidos do iFood feitos enquanto a integração esteve ligada, para não contar a venda duas vezes. No dia em que ela foi ligada ou desligada, a planilha precisa ter a hora do pedido.
+- A importação de planilha recusa os pedidos que a integração já trouxe, para não contar a venda duas vezes. Os feitos com ela ligada que o sistema não recebeu só entram se a agência confirmar. No dia em que ela foi ligada ou desligada, a planilha precisa ter a hora do pedido.
+- Para desligar, conclua ou cancele antes os pedidos abertos. Se um ficar **parado** (2 horas sem novidade, ou ligação com problema), a agência pode encerrá-lo só no painel, no detalhe do pedido; o iFood não é avisado.
 - Se os pedidos pararem de chegar, o motivo fica no alto de **Pedidos** enquanto durar.
 - As chamadas ao iFood ficam registradas em `data/ifood-log`, um arquivo por dia (horário UTC), por 30 dias, sem segredos nem o conteúdo dos pedidos.
 - Os dois provedores seguem o contrato `IfoodGateway` (`src/ifood`). Pendências no [documento de desenho](docs/superpowers/specs/2026-12-28-ifood-design.md).

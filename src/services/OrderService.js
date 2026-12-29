@@ -279,67 +279,83 @@ class OrderService {
   }
 
   // ── Importação de planilha ─────────────────────────────────
-  /** Horários dos pedidos que a integração já trouxe, no intervalo da planilha (com um dia de folga). */
+  /** Pedidos que a integração já trouxe, no intervalo da planilha (com um dia de folga). */
   async receivedFromIfood(restaurant, rows) {
     const times = rows.map((row) => input.sheetDate(row?.date)?.getTime()).filter(Boolean);
     if (!times.length) return [];
     const [from, to] = times.reduce(([a, b], t) => [Math.min(a, t), Math.max(b, t)], [Infinity, -Infinity]);
-    return this.repos.orders.ifoodTimes(restaurant.id, new Date(from - DAY).toISOString(), new Date(to + 2 * DAY).toISOString());
+    return this.repos.orders.ifoodReceived(restaurant.id, new Date(from - DAY).toISOString(), new Date(to + 2 * DAY).toISOString());
   }
 
   /**
-   * Linha da planilha do iFood que já veio pela integração. O número da planilha não é o id da API, então vale a
-   * hora: dentro de um período ligado, ou no mesmo minuto de um pedido recebido (ao ligar, chegam alguns de antes).
+   * Recusa a linha da planilha do iFood que já veio pela integração. O número da planilha pode não ser o que a API
+   * manda, então vale também a hora: o mesmo minuto de um pedido recebido. Sem um pedido correspondente, mas dentro de
+   * um período ligado, a venda pode ter se perdido: devolve true, e só entra se a agência confirmar.
    */
-  static checkNotReceived(restaurant, order, row, received) {
+  static checkNotReceived(restaurant, order, row, received, includeMissing) {
     const from = new Date(order.createdAt);
     const timed = /\d:\d{2}/.test(String(row.date));
     const until = timed ? Math.floor(from.getTime() / 60e3) * 60e3 + 60e3 : new Date(from.getFullYear(), from.getMonth(), from.getDate() + 1).getTime();
     const start = timed ? until - 60e3 : from.getTime();
     const coverage = timed ? IfoodService.coverage(restaurant, from.getTime(), from.getTime() + 1) : IfoodService.coverage(restaurant, start, until);
-    const same = received.some((t) => t >= start && t < until);
-    if (coverage === 'all' || (timed && same)) throw invalid('Este pedido já chegou pela integração com o iFood.');
-    if (coverage || same) throw invalid('Informe também a hora: neste dia, parte dos pedidos chegou pela integração com o iFood.');
+    const same = received.some((r) => r.at >= start && r.at < until);
+    const number = order.orderId.replace(/^#/, '');
+    const known = received.some((r) => r.displayId === number && r.at >= start - DAY && r.at < until + DAY);
+    if (known || (timed && same)) throw invalid('Este pedido já chegou pela integração com o iFood.');
+    if (coverage === 'all' && !same) return true;
+    if (same || (coverage && !includeMissing)) throw invalid('Informe também a hora: neste dia, parte dos pedidos chegou pela integração com o iFood.');
+    return false;
   }
 
   /** Valida as linhas e separa o que entra, o que já existe e os erros (sem gravar nada). */
-  async prepareImport({ restaurantId, rows, channel }) {
+  async prepareImport({ restaurantId, rows, channel, includeMissing = false }) {
     const restaurant = await this.repos.restaurants.get(restaurantId);
     if (!restaurant) throw invalid('Selecione o restaurante.');
     if (!Array.isArray(rows) || !rows.length) throw invalid('A planilha não tem pedidos.');
     if (rows.length > MAX_IMPORT_ROWS) throw invalid(`Importe no máximo ${MAX_IMPORT_ROWS.toLocaleString('pt-BR')} pedidos por vez.`);
     const valid = [];
     const errors = [];
-    // Com o iFood ligado, os pedidos dele chegam sozinhos: a planilha só completa o que é de fora desses períodos
+    // Com o iFood ligado, os pedidos dele chegam sozinhos: a planilha completa o que é de fora desses períodos e, com a
+    // confirmação da agência, o que a integração perdeu
     const fromIfood = /ifood/i.test(String(channel || ''));
     const received = fromIfood ? await this.receivedFromIfood(restaurant, rows) : [];
     const seen = new Set();
     let repeated = 0;
+    const missing = new Set();
     rows.forEach((row, i) => {
       const line = Number.isInteger(row?.line) ? row.line : i + 1;
       try {
         const order = input.sheetOrder(row || {});
-        if (fromIfood) OrderService.checkNotReceived(restaurant, order, row, received);
+        const lost = fromIfood && OrderService.checkNotReceived(restaurant, order, row, received, includeMissing);
         if (seen.has(order.orderId)) { repeated += 1; return; }
         seen.add(order.orderId);
-        valid.push(order);
+        if (lost) missing.add(order.orderId);
+        valid.push({ ...order, line });
       } catch (err) {
         errors.push({ line, orderId: text(row?.orderId, 60) || null, error: err.message });
       }
     });
     const existing = await this.repos.orders.existingOrderIds(restaurant.id, valid.map((o) => o.orderId));
-    const fresh = valid.filter((o) => !existing.has(o.orderId));
+    const notReceived = [...missing].filter((id) => !existing.has(id)).length;
+    const fresh = valid.filter((o) => {
+      if (existing.has(o.orderId)) return false;
+      if (includeMissing || !missing.has(o.orderId)) return true;
+      errors.push({ line: o.line, orderId: o.orderId, error: 'Feito com a integração ligada, mas não há pedido recebido nesse horário.' });
+      return false;
+    });
+    errors.sort((a, b) => a.line - b.line);
     const known = new Set((await this.repos.contacts.byRestaurant(restaurant.id)).map((c) => MessagingProvider.phoneKey(c.phone)));
     const newPhones = new Set(fresh.filter((o) => o.phone && !known.has(MessagingProvider.phoneKey(o.phone))).map((o) => MessagingProvider.phoneKey(o.phone)));
-    return { restaurant, fresh, duplicated: existing.size + repeated, errors, newContacts: newPhones.size };
+    return { restaurant, fresh, duplicated: existing.size + repeated, errors, notReceived, newContacts: newPhones.size };
   }
 
-  async previewImport({ restaurantId, rows, channel }) {
-    const { fresh, duplicated, errors, newContacts } = await this.prepareImport({ restaurantId, rows, channel });
+  async previewImport({ restaurantId, rows, channel, includeMissing }) {
+    const { fresh, duplicated, errors, notReceived, newContacts } = await this.prepareImport({ restaurantId, rows, channel, includeMissing });
     return {
       total: rows.length,
       toImport: fresh.length,
       duplicated,
+      notReceived,
       newContacts,
       revenue: round2(fresh.reduce((s, o) => s + o.value, 0)),
       errorCount: errors.length,
@@ -352,8 +368,8 @@ class OrderService {
    * Grava a planilha numa transação. Telefone sem contato cria o contato, autorizado só com o consentimento
    * confirmado pela agência; contatos que já existem não mudam de autorização.
    */
-  async runImport({ restaurantId, rows, channel, consent = false }) {
-    const { restaurant, fresh, duplicated, errors } = await this.prepareImport({ restaurantId, rows, channel });
+  async runImport({ restaurantId, rows, channel, consent = false, includeMissing }) {
+    const { restaurant, fresh, duplicated, errors } = await this.prepareImport({ restaurantId, rows, channel, includeMissing });
     const label = text(channel, 40) || null;
     const result = await this.repos.tx(async (r) => {
       const byKey = async () => new Map((await r.contacts.byRestaurant(restaurant.id)).map((c) => [MessagingProvider.phoneKey(c.phone), c]));

@@ -2,6 +2,7 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { startApp } = require('../helpers/app');
 const { SimulatedIfood } = require('../../src/ifood/providers/SimulatedIfood');
+const { IfoodService } = require('../../src/services/IfoodService');
 const { IfoodGateway, IfoodError } = require('../../src/ifood/IfoodGateway');
 
 const MENU = [{ id: 'm1', name: 'Lasanha', price: 62.9 }, { id: 'm2', name: 'Suco', price: 10 }];
@@ -303,18 +304,76 @@ describe('iFood simulado: eventos, status, prazo, cancelamento, negociação, co
     assert.equal((await owner.post(`/api/orders/${order.id}/dispute`, { accept: true })).status, 200);
   });
 
-  it('planilha do iFood: só entra o que é de antes da ligação', async () => {
+  it('reiniciar o servidor não prende os pedidos do simulador', async () => {
+    const sent = await receive();
+    await accept(sent);
+    await move(await fresh(sent), 'dispatched');
+    await ifood.sync();
+    const waiting = await receive();
+    const disputed = await receive();
+    await accept(disputed);
+    gateway.openDispute(refOf(disputed));
+    await ifood.sync();
+    // Servidor novo: a memória do simulador começa vazia
+    const reborn = new SimulatedIfood();
+    reborn.offset = gateway.offset;
+    const service = new IfoodService({ repos, config: ctx.config, events: ctx.container.resolve('events'), simulated: reborn });
+    await service.sync();
+    await reborn.rejectDispute(refOf(disputed), (await fresh(disputed)).external.dispute.id, { reason: 'x' });
+    await service.sync();
+    assert.equal((await fresh(disputed)).external.dispute.result, 'rejected');
+    reborn.advance(61e3);
+    await service.sync();
+    assert.equal((await fresh(sent)).status, 'completed');
+    reborn.advance(8 * MIN);
+    await service.sync();
+    assert.equal((await fresh(waiting)).status, 'canceled');
+  });
+
+  it('desligar com pedido aberto é recusado; a agência encerra só no painel o que ficou parado', async () => {
+    const off = () => ctx.agency.put(`/api/restaurants/${on.id}`, { ifood: { enabled: false } });
+    const order = await receive();
+    await accept(order);
+    const refused = await off();
+    assert.equal(refused.status, 400);
+    assert.match(refused.data.error, /pedidos do iFood em andamento/);
+    assert.equal((await repos.restaurants.get(on.id)).ifood.enabled, true);
+    const close = (o, to, client = ctx.agency) => client.post(`/api/orders/${o.id}/ifood/close`, { to });
+    assert.match((await close(order, 'completed')).data.error, /parado/);
+    assert.equal((await ctx.agency.get(`/api/orders/${order.id}`)).data.ifoodStuck, false);
+    const age = async (o) => repos.orders.db.query("UPDATE orders SET created_at = $2::text::timestamptz, status_log = jsonb_set(status_log, '{-1,at}', to_jsonb($2::text)), external = external || jsonb_build_object('confirmBy', $2::text, 'scheduledFor', NULL) WHERE id = $1", [o.id, new Date(Date.now() - 3 * 60 * MIN).toISOString()]);
+    await age(order);
+    assert.equal((await ctx.agency.get(`/api/orders/${order.id}`)).data.ifoodStuck, true);
+    assert.equal((await close(order, 'new')).status, 400);
+    const calls = gateway.calls.length;
+    const closed = (await close(order, 'completed')).data;
+    assert.equal(closed.status, 'completed');
+    assert.match(closed.statusLog.at(-1).note, /só no painel/);
+    assert.equal(closed.statusLog.at(-1).by, 'Equipe Teste');
+    assert.equal(gateway.calls.length, calls, 'o iFood não é chamado');
+    assert.equal((await close(order, 'canceled')).status, 400, 'já encerrado');
+    // Encerrado como não entregue, mas o iFood avisa depois que concluiu: vale o iFood
+    const late = await receive();
+    await accept(late);
+    await age(late);
+    await close(late, 'canceled');
+    gateway.emit('concluded', refOf(late));
+    await ifood.sync();
+    assert.equal((await fresh(late)).status, 'completed');
+    for (const o of await repos.orders.list({ restaurantId: on.id, active: true })) { await age(o); await close(o, 'canceled'); }
+    assert.equal((await off()).status, 200);
+    await ctx.agency.put(`/api/restaurants/${on.id}`, { ifood: { enabled: true } });
+  });
+
+  it('planilha do iFood: o simulador não impede as vendas reais', async () => {
     const day = (offset) => { const d = new Date(Date.now() + offset * 864e5); return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()} 12:00`; };
     const rows = [{ line: 1, orderId: 'A1', date: day(-3), total: '50' }, { line: 2, orderId: 'A2', date: day(-1), total: '60' }];
-    // Ligado há dois dias: um pedido é de antes, o outro de depois
     await repos.restaurants.update(on.id, { ifood: { ...on.ifood, connectedAt: new Date(Date.now() - 2 * 864e5).toISOString() } });
     const preview = (channel) => ctx.agency.post('/api/orders/import/preview', { restaurantId: on.id, rows, channel });
     const ifoodSheet = (await preview('iFood')).data;
     const cashier = (await preview('Caixa')).data;
-    assert.ok(ifoodSheet.errors.some((e) => e.orderId === 'A2' && /integração/.test(e.error)), JSON.stringify(ifoodSheet));
-    assert.equal(ifoodSheet.toImport, 1);
+    assert.equal(ifoodSheet.toImport, 2, JSON.stringify(ifoodSheet));
     assert.equal(cashier.toImport, 2, 'outros canais não mudam');
-    // O período do simulador não impede a planilha real depois de desligado
     await ctx.agency.put(`/api/restaurants/${on.id}`, { ifood: { enabled: false } });
     assert.equal((await preview('iFood')).data.toImport, 2);
   });

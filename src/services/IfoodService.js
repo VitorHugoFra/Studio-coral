@@ -15,6 +15,7 @@ const MAX_ATTEMPTS = 6; // por evento
 const MAX_ORDER_FAILURES = 8; // por pedido: o iFood bloqueia quem lê o mesmo pedido mais de 10 vezes
 const KEEP_EVENTS_MS = 7 * 864e5;
 const LOST_WINDOW_MS = 12 * 36e5;
+const STUCK_AFTER_MS = 2 * 36e5; // pedido aberto sem novidade há este tempo: a agência pode encerrar só no painel
 const FULFILLMENTS = new Set(['delivery', 'pickup', 'onsite']);
 const conflict = (message) => Object.assign(new Error(message), { status: 409 });
 const giveUp = (message) => Object.assign(new Error(message), { retry: false });
@@ -41,6 +42,7 @@ class IfoodService {
     this.polling = {}; // por provedor: { nextAt, failures }
     this.warned = new Set(); // lojas sem permissão já avisadas
     this.purgedAt = 0;
+    this.resumed = false; // o simulador já recebeu de volta os pedidos de antes de reiniciar?
     this.running = null;
     this.timer = null;
   }
@@ -63,7 +65,9 @@ class IfoodService {
       throw invalid('Outro restaurante já usa esta loja do iFood.');
     }
     // Os eventos dos pedidos abertos deixariam de chegar, e eles ficariam parados no quadro
-    if (current && !same && (await this.repos.orders.hasActiveIfood(restaurant.id))) throw invalid('Há pedidos do iFood em andamento. Conclua ou cancele antes de trocar a ligação.');
+    if (current && (!same || (current.enabled && !enabled)) && (await this.repos.orders.hasActiveIfood(restaurant.id))) {
+      throw invalid('Há pedidos do iFood em andamento. Conclua ou cancele antes de desligar ou trocar a ligação. Se algum ficou parado, abra o pedido e encerre só no painel.');
+    }
     // Desde quando os pedidos chegam por aqui: a importação de planilha usa para não repetir vendas
     const kept = enabled && same && current.enabled && current.connectedAt;
     const now = new Date().toISOString();
@@ -72,10 +76,10 @@ class IfoodService {
     return { ifood: { enabled, provider, merchantId, connectedAt: enabled ? kept || now : null, past } };
   }
 
-  /** Quanto do intervalo a integração esteve ligada (agora ou antes): 'all', 'some' ou null. Tempos em ms. */
+  /** Quanto do intervalo o iFood de verdade esteve ligado (agora ou antes): 'all', 'some' ou null. Tempos em ms. */
   static coverage(restaurant, from, to) {
-    const { enabled, connectedAt, past = [] } = restaurant.ifood || {};
-    const periods = [...past, ...(enabled && connectedAt ? [{ from: connectedAt }] : [])]
+    const { enabled, provider, connectedAt, past = [] } = restaurant.ifood || {};
+    const periods = [...past, ...(enabled && provider === 'api' && connectedAt ? [{ from: connectedAt }] : [])]
       .map((p) => [new Date(p.from).getTime(), p.to ? new Date(p.to).getTime() : Infinity]);
     if (periods.some(([start, end]) => start <= from && to <= end)) return 'all';
     return periods.some(([start, end]) => start < to && from < end) ? 'some' : null;
@@ -141,6 +145,10 @@ class IfoodService {
     const state = this.polling[provider] || { failures: 0 };
     this.polling[provider] = state;
     state.nextAt = Date.now() + interval; // conta a partir do começo da consulta
+    if (provider === 'simulated' && !this.resumed) {
+      gateway.resume?.(await this.repos.orders.activeSimulatedIfood());
+      this.resumed = true;
+    }
     if (!restaurants.length) return;
     let failure = null;
     const size = gateway.batchSize;
@@ -174,8 +182,22 @@ class IfoodService {
     await gateway.acknowledge(events);
   }
 
-  problem(restaurantId, message) {
-    this.events.publish('ifood:problem', { restaurantId, message });
+  problem(restaurantId, message, { urgent = false } = {}) {
+    this.events.publish('ifood:problem', { restaurantId, message, urgent });
+  }
+
+  /**
+   * Pedido que não entra no quadro: avisa uma vez, já na segunda falha, enquanto ainda dá para aceitar pelo
+   * aplicativo do iFood. Se o pedido já está no quadro, o aviso sai só quando o sistema desiste do evento.
+   */
+  async warnUnread(row, retry) {
+    const failures = await this.repos.ifoodEvents.failuresOf(row.orderRef);
+    const missing = !(await this.repos.orders.findByOrderId(row.restaurantId, PREFIX + row.orderRef));
+    if (missing ? !(failures === 2 || (!retry && failures < 2)) : retry) return;
+    const name = (await this.repos.restaurants.get(row.restaurantId))?.name || 'Restaurante';
+    if (!missing) this.problem(row.restaurantId, `${name}: uma mudança em um pedido do iFood não pôde ser lida. Confira no aplicativo do iFood.`);
+    else if (row.event.type === 'placed') this.problem(row.restaurantId, `${name}: chegou um pedido do iFood que não está abrindo aqui. Aceite pelo aplicativo do iFood; o prazo é de 8 minutos.`, { urgent: true });
+    else this.problem(row.restaurantId, `${name}: um pedido do iFood não pôde ser lido. Confira no aplicativo do iFood.`);
   }
 
   /** O que está impedindo pedidos de chegar agora, para quem abre o painel depois do aviso. */
@@ -240,7 +262,7 @@ class IfoodService {
         await this.repos.ifoodEvents.failed(row.id, { error: err.message, retryAt: retry ? iso(now + Math.max(30e3 * 2 ** (attempts - 1), err.retryAfterMs || 0)) : null });
         this.logger.warn(`[ifood] evento ${row.event.type} do pedido ${row.orderRef}${retry ? '' : ' (desistiu)'}:`, err.message);
         if (retry) waiting.add(row.orderRef);
-        else this.problem(row.restaurantId, 'Um pedido do iFood não pôde ser lido. Confira no aplicativo do iFood.');
+        await this.warnUnread(row, retry);
       }
     }
   }
@@ -264,7 +286,8 @@ class IfoodService {
     // Sem voltar atrás; a exceção é o iFood cancelar um pedido que já estava concluído.
     // "Pronto" na entrega da própria loja não quer dizer que saiu
     const inStore = event.type === 'ready' && order.fulfillment === 'delivery' && order.external?.deliveredBy !== 'ifood';
-    const moves = !inStore && (canMove(order.status, to) || (to === 'canceled' && order.status === 'completed'));
+    const moves = !inStore && (canMove(order.status, to) || (to === 'canceled' && order.status === 'completed')
+      || (to === 'completed' && order.status === 'canceled' && !!order.external?.closedHereAt)); // encerrado só no painel: vale o que o iFood disser
     const asked = order.external?.pendingAction;
     if (moves) {
       const entry = { status: to, at, by: (asked?.to === to && asked.by) || 'iFood', ...(event.reason ? { note: event.reason } : {}) };
@@ -390,6 +413,33 @@ class IfoodService {
     }
     this.events.publish('order:update', claimed);
     return claimed;
+  }
+
+  /**
+   * Pedido aberto cujo desfecho não deve mais chegar: sem novidade há muito tempo, ou com a ligação dele desligada ou
+   * com problema. Só nestes casos a agência pode encerrar aqui.
+   */
+  isStuck(order, restaurant, now = Date.now()) {
+    if (order.source !== 'ifood' || ['completed', 'canceled'].includes(order.status)) return false;
+    const provider = order.external?.simulated === false ? 'api' : 'simulated';
+    const gateway = this.gateways[provider];
+    const working = !!restaurant?.ifood?.enabled && IfoodService.provider(restaurant) === provider && !!gateway
+      && !gateway.deniedMerchants().includes(order.external?.merchantId) && !(this.polling[provider]?.failures >= POLL_FAILURES_TO_WARN);
+    if (!working) return true;
+    const times = [order.createdAt, order.statusLog?.at(-1)?.at, order.external?.confirmBy, order.external?.scheduledFor];
+    return Math.max(...times.map((t) => new Date(t || 0).getTime() || 0)) < now - STUCK_AFTER_MS;
+  }
+
+  /** Encerra só no painel, sem avisar o iFood. Se o desfecho de lá chegar depois, é ele que vale. */
+  async closeHere(order, to, user) {
+    if (order.source !== 'ifood') throw invalid('Só pedidos do iFood são encerrados assim.');
+    if (!['completed', 'canceled'].includes(to)) throw invalid('Diga se o pedido foi entregue ou não.');
+    if (!canMove(order.status, to)) throw invalid('Este pedido já foi encerrado.');
+    if (!this.isStuck(order, await this.repos.restaurants.get(order.restaurantId))) throw invalid('Este pedido ainda não está parado. Aguarde o iFood ou use as ações do pedido.');
+    const at = new Date().toISOString();
+    const entry = { status: to, at, by: user?.name || null, note: 'Encerrado só no painel, sem avisar o iFood' };
+    if (!(await this.repos.orders.changeStatus(order, { from: order.status, to, entry }))) throw conflict('O pedido mudou. Confira a situação atual.');
+    return this.merge(order, { closedHereAt: at, pendingAction: null, error: null });
   }
 
   async cancellationReasons(order) {

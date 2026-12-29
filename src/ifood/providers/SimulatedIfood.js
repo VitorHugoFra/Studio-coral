@@ -110,6 +110,18 @@ class SimulatedIfood extends IfoodGateway {
     return order;
   }
 
+  /** O servidor reiniciou e a memória se perdeu: retoma, a partir do banco, o que o iFood ainda faria com cada pedido. */
+  resume(orders) {
+    for (const { status, external: x } of orders) {
+      if (this.orders.has(x.id)) continue;
+      const ref = { id: x.id, merchantId: x.merchantId };
+      const dispute = x.dispute?.id && !x.dispute.result ? x.dispute : null;
+      this.orders.set(x.id, { data: { createdAt: new Date(new Date(x.confirmBy).getTime() - CONFIRM_LIMIT_MS).toISOString(), deliveredBy: x.deliveredBy }, merchantId: x.merchantId, read: true, confirmed: status !== 'new', closed: false, dispute });
+      if (status === 'preparing' && x.readyAt && x.deliveredBy === 'ifood') this.later(20e3, 'dispatched', ref);
+      if (status === 'dispatched' || x.readyAt) this.later(60e3, 'concluded', ref);
+    }
+  }
+
   /** O cliente abre uma negociação (botão "Simular negociação" e testes). */
   openDispute(ref, { timeoutAction = 'ACCEPT_CANCELLATION' } = {}) {
     const dispute = { id: crypto.randomUUID(), message: 'O cliente pede o cancelamento: o pedido está demorando.', expiresAt: new Date(this.now() + DISPUTE_LIMIT_MS).toISOString(), timeoutAction };

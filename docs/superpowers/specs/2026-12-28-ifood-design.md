@@ -26,9 +26,11 @@ Os pedidos do iFood entram sozinhos no quadro do restaurante, junto com os do si
 | Status | A ação vai ao iFood e o pedido fica "aguardando" (`external.pendingAction`); quem muda o status é o evento. Uma ação por vez; sem resposta em 2 min, dá para tentar de novo | O `202` do iFood não confirma nada |
 | Prazo | 8 min para aceitar, com contagem no cartão e aviso sonoro faltando 3. No agendado, contam do início do preparo, com um lembrete 5 min depois do pedido | Depois disso, o iFood cancela |
 | Concluir | Só pelo evento; o iFood ainda pode cancelar um concluído | Não existe chamada para concluir |
+| Pedido parado | Desligar ou trocar a ligação com pedido aberto é recusado. Sem novidade há 2 h, ou com a ligação desligada ou com problema, a agência encerra só no painel (entregue ou não), sem avisar o iFood; se o desfecho chegar depois, vale o do iFood | O evento pode nunca chegar, e ninguém mais conseguiria concluir |
+| Aviso de leitura | Pedido que não abre gera aviso na segunda falha (cerca de 35 s) e fica no alto de Pedidos. As tentativas não mudam | Desistir leva 15 min, e o aceite vence em 8 |
 | Cancelar | A pessoa escolhe um motivo da lista do iFood; o pedido só é cancelado pelo evento, e a negativa aparece no detalhe | Código obrigatório; o iFood pode recusar |
 | Negociação | Aparece no alto de Pedidos e no detalhe, com prazo; aceitar ou recusar com motivo. Contraproposta fica fora | Sem resposta, o iFood decide |
-| Planilha | Pedidos do iFood feitos em qualquer período ligado (ou no mesmo minuto de um já recebido) são recusados na importação; sem hora, o dia da ligação pede a hora | O número da planilha pode não ser o id da API, então não dá para comparar um a um |
+| Planilha | É recusado o pedido com o mesmo número ou o mesmo minuto de um já recebido. O que foi feito com a API ligada e não tem correspondente só entra com a confirmação da agência; sem hora, o dia da ligação pede a hora. O simulador não conta | O número da planilha pode não ser o id da API, então não dá para comparar um a um |
 
 ## Esquema (`migrations/007_ifood.sql`)
 
@@ -39,7 +41,7 @@ Os pedidos do iFood entram sozinhos no quadro do restaurante, junto com os do si
 ## Painel
 
 - Ficha do restaurante, aba **iFood** (só a agência): ligar e **Receber pedido de teste**.
-- Quadro, histórico e detalhe mostram `iFood #1234`, quem entrega e se já foi pago ou o valor a cobrar.
+- Quadro, histórico e detalhe mostram `iFood #1234`, quem entrega e se já foi pago ou o valor a cobrar. O cartão do pedido agendado mostra para quando é, até ele sair.
 
 ## API real (`IfoodMerchantApi`)
 

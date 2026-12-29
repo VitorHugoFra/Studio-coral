@@ -110,7 +110,7 @@ Em **Homologação → Nova homologação**. Cada etapa pede até 5 prints como 
 - [ ] Combinar o horário: **ligar a integração deixa a loja online no iFood**, e servidor parado também afeta a loja.
 - [ ] Conferir se outro sistema da loja já recebe os pedidos do iFood e decidir qual fica.
 - [ ] Ligar em horário calmo e acompanhar os primeiros pedidos ao lado do aplicativo do iFood.
-- [ ] Se algo falhar, desligar na ficha e atender pelo aplicativo do iFood, inclusive os pedidos em andamento.
+- [ ] Se algo falhar, atender pelo aplicativo do iFood, inclusive os pedidos em andamento. Para desligar na ficha, encerre antes os pedidos abertos: os parados podem ser encerrados só no painel.
 
 ## 6. Perguntas para o portal ou o suporte
 

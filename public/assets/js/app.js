@@ -409,7 +409,9 @@ document.addEventListener('alpine:init', () => {
         if (this.route.name === 'pedidos') this.softRefresh();
       });
       es.addEventListener('ifood:problem', (e) => {
-        this.toast(JSON.parse(e.data).message, 'iFood');
+        const p = JSON.parse(e.data);
+        this.toast(p.message, 'iFood');
+        if (p.urgent) ding();
         if (this.route.name === 'pedidos') this.softRefresh();
       });
       es.addEventListener('order:update', (e) => {
@@ -876,6 +878,13 @@ document.addEventListener('alpine:init', () => {
       const until = o.external?.confirmBy;
       return new Date(until).getTime() - this.clock > 3600000 ? far + fmt.dateTime(until) : near + this.countdown(until);
     },
+    /** Pedido para mais tarde: a cozinha precisa ver no cartão, para não começar cedo demais. */
+    scheduledText(o) {
+      const at = o.external?.scheduledFor;
+      if (!at || !['new', 'preparing'].includes(o.status)) return '';
+      const today = new Date(at).toDateString() === new Date().toDateString();
+      return `Agendado para ${today ? `hoje, ${fmt.time(at)}` : fmt.dateTime(at)}`;
+    },
     needsAccept(o) { return o.source === 'ifood' && o.status === 'new' && !!o.external?.confirmBy && !this.waitingIfood(o); },
     acceptUrgent(o) { return new Date(o.external?.confirmBy).getTime() - this.clock < 180000; },
     openDispute(o) {
@@ -893,6 +902,14 @@ document.addEventListener('alpine:init', () => {
       try {
         const saved = await api(`/orders/${o.id}/dispute`, { method: 'POST', body: { accept, reason: this.disputeReason } });
         this.disputeReason = '';
+        if (this.orderModal?.id === saved.id) this.orderModal = saved;
+        await this.loadOrders();
+      } catch (err) { this.error(err); }
+    },
+    /** Pedido parado: encerra só aqui. Entregue conta como venda; não entregue, não. */
+    async closeStuck(o, to) {
+      try {
+        const saved = await api(`/orders/${o.id}/ifood/close`, { method: 'POST', body: { to } });
         if (this.orderModal?.id === saved.id) this.orderModal = saved;
         await this.loadOrders();
       } catch (err) { this.error(err); }
@@ -1033,7 +1050,7 @@ document.addEventListener('alpine:init', () => {
     },
 
     openOrderImport() {
-      this.orderImport = { restaurantId: this.scope || this.restaurants[0]?.id || '', channel: 'iFood', text: '', consent: false, preview: null, result: null, loading: false };
+      this.orderImport = { restaurantId: this.scope || this.restaurants[0]?.id || '', channel: 'iFood', text: '', consent: false, includeMissing: false, preview: null, result: null, loading: false };
     },
     get orderImportParsed() {
       return this.orderImport ? parseOrdersText(this.orderImport.text) : { rows: [], columns: [] };
@@ -1049,14 +1066,14 @@ document.addEventListener('alpine:init', () => {
       const m = this.orderImport;
       m.loading = true;
       try {
-        m.preview = await api('/orders/import/preview', { method: 'POST', body: { restaurantId: m.restaurantId, rows: this.orderImportParsed.rows, channel: m.channel } });
+        m.preview = await api('/orders/import/preview', { method: 'POST', body: { restaurantId: m.restaurantId, rows: this.orderImportParsed.rows, channel: m.channel, includeMissing: m.includeMissing } });
       } catch (err) { this.error(err); } finally { m.loading = false; }
     },
     async runOrderImport() {
       const m = this.orderImport;
       m.loading = true;
       try {
-        m.result = await api('/orders/import', { method: 'POST', body: { restaurantId: m.restaurantId, rows: this.orderImportParsed.rows, channel: m.channel, consent: m.consent } });
+        m.result = await api('/orders/import', { method: 'POST', body: { restaurantId: m.restaurantId, rows: this.orderImportParsed.rows, channel: m.channel, consent: m.consent, includeMissing: m.includeMissing } });
         if (this.route.name === 'pedidos') await this.loadOrders();
       } catch (err) { this.error(err); } finally { m.loading = false; }
     },

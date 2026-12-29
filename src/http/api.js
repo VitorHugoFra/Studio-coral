@@ -384,8 +384,11 @@ function createApi(container) {
 
   // ── Pedidos ────────────────────────────────────────────────
   const orderViews = async (list) => {
-    const names = new Map((await repos.restaurants.all()).map((r) => [r.id, r.name]));
-    return list.map((o) => ({ ...o, restaurant: names.get(o.restaurantId) || '—', trackingUrl: orderService.trackingUrl(o) }));
+    const restaurants = new Map((await repos.restaurants.all()).map((r) => [r.id, r]));
+    return list.map((o) => {
+      const r = restaurants.get(o.restaurantId);
+      return { ...o, restaurant: r?.name || '—', trackingUrl: orderService.trackingUrl(o), ...(o.source === 'ifood' ? { ifoodStuck: ifoodService.isStuck(o, r) } : {}) };
+    });
   };
   const ownOrder = async (req) => {
     const o = await repos.orders.get(req.params.id);
@@ -437,6 +440,11 @@ function createApi(container) {
     res.json((await orderViews([await ifoodService.answerDispute(await ownOrder(req), { accept, reason }, req.user)]))[0]);
   }));
 
+  // Pedido do iFood parado: encerrar só no painel (só a agência)
+  router.post('/orders/:id/ifood/close', wrap(async (req, res) => {
+    res.json((await orderViews([await ifoodService.closeHere(await ownOrder(req), String(req.body?.to || ''), req.user)]))[0]);
+  }));
+
   router.post('/orders/:id/ifood/simulate-dispute', wrap(async (req, res) => {
     ifoodService.simulateDispute(await ownOrder(req));
     res.status(202).json({ ok: true });
@@ -444,13 +452,13 @@ function createApi(container) {
 
   // Importação de planilha (só a agência): a prévia valida sem gravar; a importação grava o que a prévia mostrou
   router.post('/orders/import/preview', wrap(async (req, res) => {
-    const { restaurantId, rows, channel } = req.body || {};
-    res.json(await orderService.previewImport({ restaurantId, rows, channel }));
+    const { restaurantId, rows, channel, includeMissing } = req.body || {};
+    res.json(await orderService.previewImport({ restaurantId, rows, channel, includeMissing: includeMissing === true }));
   }));
 
   router.post('/orders/import', wrap(async (req, res) => {
-    const { restaurantId, rows, channel, consent } = req.body || {};
-    res.json(await orderService.runImport({ restaurantId, rows, channel, consent: consent === true }));
+    const { restaurantId, rows, channel, consent, includeMissing } = req.body || {};
+    res.json(await orderService.runImport({ restaurantId, rows, channel, consent: consent === true, includeMissing: includeMissing === true }));
   }));
 
   // ── Indicação (etapa 4) ────────────────────────────────────
